@@ -962,6 +962,28 @@ mod tests {
     }
 
     #[test]
+    fn replacing_the_base_resets_cached_directory_exclusions() {
+        let root = temp_root("exclusion-reset");
+        fs::create_dir(root.join("target")).unwrap();
+        let hidden = root.join("target/example.rs");
+        let visible = root.join("example.rs");
+        fs::write(&hidden, b"").unwrap();
+        let mut engine = engine_from_root(&root);
+        let query = SearchQuery::prefix("example");
+        assert!(engine.search(&query).hits.is_empty());
+        assert!(engine.find_first_ref("example.rs").is_none());
+        fs::rename(&hidden, &visible).unwrap();
+        let index = FileIndex::scan(&root).unwrap().0;
+        engine.replace_index(index).unwrap();
+        assert_eq!(engine.search(&query).hits.len(), 1);
+        fs::rename(&visible, &hidden).unwrap();
+        let index = FileIndex::scan(&root).unwrap().0;
+        engine.replace_index(index).unwrap();
+        assert!(engine.search(&query).hits.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn exact_search_uses_generation_safe_refs() {
         let root = temp_root("exact");
         fs::write(root.join("README.md"), b"readme").unwrap();

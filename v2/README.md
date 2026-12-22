@@ -141,7 +141,9 @@ A recognized manifest name does not grant content access to that file.
 - The v2 filename view and watcher skip components named `.git`, `target`,
   `node_modules`, `dist`, `__pycache__` and `.venv` below the root. The
   compact v1 index still contains those paths. Moving a file across this
-  boundary updates the visible side.
+  boundary updates the visible side. The directory filter caches one byte
+  per base entry on first lookup. A full rebuild clears it. This cache
+  never stores source contents or Git ignore decisions.
 - Read, grep, symbol and context requests enforce root and nested
   `.gitignore` files even outside Git. Each request reloads local rules.
   A linked, unreadable, invalid UTF-8 or oversized rule file (over 64 KiB)
