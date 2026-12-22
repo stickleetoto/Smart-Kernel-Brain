@@ -74,7 +74,7 @@ fn declaration<'a>(node: Node<'a>, lang: &str) -> Option<(&'static str, Node<'a>
     .then_some((kind, name))
 }
 
-fn extract(name: &str, text: &str, request: &SymbolRequest) -> Result<Value, &'static str> {
+pub(super) fn extract(name: &str, text: &str, request: &SymbolRequest) -> Result<Value, &'static str> {
     let (language, grammar) = grammar(name).ok_or("UNSUPPORTED_LANGUAGE")?;
     let limit = request.limit.unwrap_or(50);
     let query = request.query.as_deref().unwrap_or_default().to_lowercase();
