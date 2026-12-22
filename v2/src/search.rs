@@ -830,7 +830,15 @@ mod tests {
     #[test]
     fn prefix_range_matches_full_scan_and_is_invalidated_on_reload() {
         let root = temp_root("prefix-order");
-        let names = ["Alpha", "alphabet", "ALP.rs", "z", "한글.rs", "한글.txt", "Été"];
+        let names = [
+            "Alpha",
+            "alphabet",
+            "ALP.rs",
+            "z",
+            "한글.rs",
+            "한글.txt",
+            "Été",
+        ];
         for name in names {
             fs::write(root.join(name), b"").unwrap();
         }
@@ -869,6 +877,23 @@ mod tests {
         let next = engine.search(&SearchQuery::prefix("new"));
         assert_eq!(next.hits[0].name, "NewName");
         assert_eq!(next.hits[0].reference.generation, engine.generation());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prefix_sort_keeps_rank_ties_in_file_id_order() {
+        let root = temp_root("prefix-ties");
+        for name in ["PreZ", "PreA", "PreB"] {
+            fs::write(root.join(name), b"").unwrap();
+        }
+        let engine = engine_from_root(&root);
+        let mut query = SearchQuery::prefix("pre");
+        query.limit = 2;
+        let result = engine.search(&query);
+        assert!(result.truncated);
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.hits[0].reference.file_id, 0);
+        assert_eq!(result.hits[1].reference.file_id, 1);
         fs::remove_dir_all(root).unwrap();
     }
 
