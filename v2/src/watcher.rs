@@ -495,6 +495,63 @@ mod tests {
     }
 
     #[test]
+    fn generic_modify_reconciles_membership_and_retains_known_references() {
+        use notify::event::Flag;
+
+        let root = temp_root("generic").canonicalize().unwrap();
+        let path = root.join("notes.txt");
+        fs::write(&path, b"v1").unwrap();
+        let engine = shared_from_root(&root);
+        let before = engine.generation().unwrap();
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.clone());
+        let mut batch = Batch::default();
+        for _ in 0..300 {
+            batch.add(event.clone());
+        }
+        assert_eq!(batch.apply(&engine).unwrap(), Some(before));
+        let mut loss = Batch::default();
+        loss.add(event.clone().set_flag(Flag::Rescan));
+        assert_eq!(loss.apply(&engine).unwrap(), None);
+        fs::remove_file(path).unwrap();
+        let mut gone = Batch::default();
+        gone.add(event);
+        assert_eq!(gone.apply(&engine).unwrap(), Some(before + 1));
+        assert!(engine.find_first_ref("notes.txt").unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_edit_and_atomic_save_do_not_rescan_or_stale_other_files() {
+        let root = temp_root("ordinary-save");
+        let path = root.join("editor.rs");
+        fs::write(&path, b"v1").unwrap();
+        fs::write(root.join("other.rs"), b"").unwrap();
+        let engine = shared_from_root(&root);
+        let watcher = LiveWatcher::start(engine.clone(), WatcherConfig::default()).unwrap();
+        let other = engine.find_first_ref("other.rs").unwrap().unwrap().reference;
+        fs::write(&path, b"v2").unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            let s = watcher.status().unwrap();
+            s.unchanged_batches + s.data_events_skipped + s.rebuilds_succeeded > 0
+        }));
+        let before = watcher.status().unwrap().batches_seen;
+        let temp = root.join("editor.tmp");
+        fs::write(&temp, b"v3").unwrap();
+        fs::rename(&temp, &path).unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            let s = watcher.status().unwrap();
+            s.unchanged_batches + s.rebuilds_succeeded + s.incremental_batches > before
+        }));
+        let status = watcher.status().unwrap();
+        assert_eq!(status.rebuilds_succeeded, 0, "{status:?}");
+        assert_eq!(status.rebuilds_failed, 0);
+        assert_eq!(engine.resolve(other).unwrap().name, "other.rs");
+        assert!(engine.find_first_ref("editor.tmp").unwrap().is_none());
+        watcher.stop().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_watcher_tracks_create_rename_and_delete() {
         let root = temp_root("native-events");
         fs::write(root.join("alpha.txt"), b"alpha").unwrap();
@@ -527,8 +584,9 @@ mod tests {
 
         assert!(wait_until(Duration::from_secs(2), || {
             let status = watcher.status().unwrap();
-            status.events_seen >= 3 && status.rebuilds_succeeded + status.incremental_batches >= 3
+            status.events_seen >= 3 && status.incremental_batches >= 3
         }));
+        assert_eq!(watcher.status().unwrap().rebuilds_succeeded, 0);
         watcher.stop().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
