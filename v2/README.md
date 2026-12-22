@@ -93,3 +93,23 @@ cargo run --release --manifest-path v2/Cargo.toml --bin mcp
   A filename policy cannot detect secrets inside allowed sources. Keep
   private data outside the tree. The reference identifies a path in an index
   generation, not an immutable snapshot of the contents.
+
+## 2.5.0 — syntax-aware symbol lookup
+
+With source access enabled, call `skb_symbol` with a search `reference`.
+Optional filters are a case-insensitive `query` substring, `kind` (function,
+class, type, variable) and `limit` (1–100). The server parses one allowed
+file on demand and returns names and 1-based inclusive source spans. Use
+those spans with `skb_read`, splitting long declarations into smaller ranges.
+
+| Grammar | Extensions | Examples |
+|---|---|---|
+| Rust | rs | functions, structs, traits, simple let bindings |
+| Python | py | classes, functions, simple assignments |
+| C | c, h | functions, named aggregate definitions, first declarator |
+| JavaScript | js, jsx, mjs | classes, methods, arrow functions, variables |
+
+This is syntactic lookup. Complex destructuring, macro expansion and type
+resolution are out of scope. Check `parse_errors` on incomplete source and
+`truncated` for result limits. No persistent content index is created.
+Building the grammars requires a C compiler in addition to Rust.
