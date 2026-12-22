@@ -98,7 +98,10 @@ fn git_status_distinguishes_both_columns_and_leaves_index_untouched() {
     let context = workspace
         .context(&engine, serde_json::from_value(args).unwrap())
         .unwrap();
-    assert_eq!(context["structuredContent"]["files"][0]["path"], "src/main.rs");
+    assert_eq!(
+        context["structuredContent"]["files"][0]["path"],
+        "src/main.rs"
+    );
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
     drop(workspace);
     fs::remove_dir_all(root).unwrap();

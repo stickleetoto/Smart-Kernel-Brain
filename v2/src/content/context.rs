@@ -46,7 +46,11 @@ impl Terms {
 
     fn score(&self, text: &str) -> usize {
         let folded = text.to_lowercase();
-        let matches = self.words.iter().filter(|w| folded.contains(w.as_str())).count();
+        let matches = self
+            .words
+            .iter()
+            .filter(|w| folded.contains(w.as_str()))
+            .count();
         matches * 10 + 15 * usize::from(folded.contains(&self.phrase))
     }
 }
@@ -122,12 +126,7 @@ struct Passage {
     clipped: bool,
 }
 
-fn passage(
-    file: Candidate,
-    text: &str,
-    terms: &Terms,
-    radius: usize,
-) -> Option<Passage> {
+fn passage(file: Candidate, text: &str, terms: &Terms, radius: usize) -> Option<Passage> {
     let lines: Vec<_> = text.lines().collect();
     if lines.is_empty() {
         return None;
