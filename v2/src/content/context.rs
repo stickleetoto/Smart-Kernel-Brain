@@ -309,15 +309,16 @@ impl Workspace {
                 coverage.partial = true;
                 break;
             }
-            let text = match self.load_with_rules(engine, file.reference, &mut rules, &mut remaining) {
-                Ok((_, text)) => text,
-                Err("STALE_REFERENCE") => return Err("STALE_REFERENCE"),
-                Err(_) => {
-                    coverage.skipped += 1;
-                    coverage.partial = true;
-                    continue;
-                }
-            };
+            let text =
+                match self.load_with_rules(engine, file.reference, &mut rules, &mut remaining) {
+                    Ok((_, text)) => text,
+                    Err("STALE_REFERENCE") => return Err("STALE_REFERENCE"),
+                    Err(_) => {
+                        coverage.skipped += 1;
+                        coverage.partial = true;
+                        continue;
+                    }
+                };
             coverage.checked += 1;
             let score = terms.score(&text);
             if score == 0 {

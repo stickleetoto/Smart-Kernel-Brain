@@ -89,7 +89,12 @@ impl Workspace {
         reference: FileRef,
     ) -> Result<(String, String), &'static str> {
         let mut remaining = MAX_FILE + 1;
-        self.load_with_rules(engine, reference, &mut policy::Rules::default(), &mut remaining)
+        self.load_with_rules(
+            engine,
+            reference,
+            &mut policy::Rules::default(),
+            &mut remaining,
+        )
     }
 
     fn load_with_rules(
@@ -130,7 +135,9 @@ impl Workspace {
             return Err("SCAN_LIMIT");
         }
         let mut bytes = Vec::new();
-        let result = file.take((*remaining).min(MAX_FILE + 1)).read_to_end(&mut bytes);
+        let result = file
+            .take((*remaining).min(MAX_FILE + 1))
+            .read_to_end(&mut bytes);
         *remaining -= bytes.len() as u64;
         result.map_err(|_| DENIED)?;
         if bytes.len() as u64 != meta.len() {

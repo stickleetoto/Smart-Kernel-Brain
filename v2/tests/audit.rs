@@ -48,9 +48,10 @@ fn recall_at_eight_beyond_the_filename_shortlist() {
         let data = run(query);
         let files = data["files"].as_array().unwrap();
         assert!(files.len() <= 8);
-        if files.iter().any(|v| {
-            v["path"] == *target && v["text"].as_str().is_some_and(|s| s.contains(query))
-        }) {
+        if files
+            .iter()
+            .any(|v| v["path"] == *target && v["text"].as_str().is_some_and(|s| s.contains(query)))
+        {
             hits[match *kind {
                 "rs" => 0,
                 "c" => 1,
@@ -62,7 +63,10 @@ fn recall_at_eight_beyond_the_filename_shortlist() {
     }
     println!(
         "recall@8 Rust {}/6 C {}/6 phrase {}/12, 24 queries in {:?}",
-        hits[0], hits[1], hits[2], start.elapsed()
+        hits[0],
+        hits[1],
+        hits[2],
+        start.elapsed()
     );
     assert_eq!(hits, [6, 6, 12]);
     let miss = run("absentliteral");
