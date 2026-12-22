@@ -8,6 +8,22 @@ use std::path::{Path, PathBuf};
 
 const MAX_DELTA: usize = 4096;
 
+// Match complete components below the workspace, never the root's own name.
+pub(crate) fn excluded(relative: &Path) -> bool {
+    relative.iter().any(|part| {
+        [
+            ".git",
+            "node_modules",
+            "target",
+            "dist",
+            "__pycache__",
+            ".venv",
+        ]
+        .iter()
+        .any(|name| part.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Delta {
     added: Vec<ResolvedFile>,
@@ -44,18 +60,25 @@ impl GenerationEngine {
         }
     }
 
+    pub(crate) fn searchable(&self, id: u32) -> bool {
+        self.visible(id)
+            && !Path::new(&self.path(id))
+                .strip_prefix(&self.active_index().root)
+                .is_ok_and(excluded)
+    }
+
     pub(crate) fn exact_ids(&self, term: &str) -> Vec<u32> {
         let mut ids = self.active_index().exact_candidates(term);
         ids.extend(
             self.added_ids()
                 .filter(|&id| filename_eq(self.name(id), term)),
         );
-        ids.retain(|&id| self.visible(id));
+        ids.retain(|&id| self.searchable(id));
         ids
     }
 
     pub(crate) fn resolve_visible(&self, id: u32) -> Option<ResolvedFile> {
-        if !self.visible(id) || id >= self.added_ids().end {
+        if id >= self.added_ids().end || !self.searchable(id) {
             return None;
         }
         Some(ResolvedFile {

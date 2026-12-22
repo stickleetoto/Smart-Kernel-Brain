@@ -493,6 +493,9 @@ fn candidate_matches(
         return false;
     }
 
+    if !engine.searchable(file_id) {
+        return false;
+    }
     if path_contains.is_none() && scope.is_none() && !metadata_filter.is_active() {
         return true;
     }

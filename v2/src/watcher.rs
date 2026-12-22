@@ -208,7 +208,7 @@ fn run_worker(
         };
 
         let mut paths = Batch::default();
-        if !handle_event_result(first, &status, &mut paths) {
+        if !handle_event_result(first, &root, &status, &mut paths) {
             continue;
         }
 
@@ -225,7 +225,7 @@ fn run_worker(
             let wait = deadline.saturating_duration_since(now).min(IDLE_POLL);
             match event_rx.recv_timeout(wait) {
                 Ok(event) => {
-                    if handle_event_result(event, &status, &mut paths) {
+                    if handle_event_result(event, &root, &status, &mut paths) {
                         deadline = batch_deadline(started, Instant::now(), config.debounce);
                     }
                 }
@@ -243,10 +243,12 @@ fn run_worker(
         });
 
         let before = engine.generation().ok();
-        let result = paths.apply(&engine).and_then(|generation| match generation {
-            Some(value) => Ok((value, true)),
-            None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
-        });
+        let result = paths
+            .apply(&engine)
+            .and_then(|generation| match generation {
+                Some(value) => Ok((value, true)),
+                None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
+            });
         match result {
             Ok((generation, partial)) => update_status(&status, |current| {
                 if partial && before == Some(generation) {
@@ -358,11 +360,12 @@ impl Batch {
 
 fn handle_event_result(
     result: notify::Result<Event>,
+    root: &std::path::Path,
     status: &Arc<Mutex<WatcherStatus>>,
     paths: &mut Batch,
 ) -> bool {
     match result {
-        Ok(event) => {
+        Ok(mut event) => {
             let rebuild = event_requires_rebuild(&event);
             update_status(status, |current| {
                 if !rebuild && matches!(event.kind, EventKind::Modify(_)) {
@@ -371,6 +374,15 @@ fn handle_event_result(
                 current.events_seen = current.events_seen.saturating_add(1);
             });
             if rebuild {
+                // A rename can cross the exclusion boundary. Keep the visible side.
+                if !event.need_rescan() && !event.paths.is_empty() {
+                    event.paths.retain(|path| {
+                        !path.strip_prefix(root).is_ok_and(crate::delta::excluded)
+                    });
+                    if event.paths.is_empty() {
+                        return false;
+                    }
+                }
                 paths.add(event);
             }
             rebuild
@@ -528,7 +540,11 @@ mod tests {
         fs::write(root.join("other.rs"), b"").unwrap();
         let engine = shared_from_root(&root);
         let watcher = LiveWatcher::start(engine.clone(), WatcherConfig::default()).unwrap();
-        let other = engine.find_first_ref("other.rs").unwrap().unwrap().reference;
+        let other = engine
+            .find_first_ref("other.rs")
+            .unwrap()
+            .unwrap()
+            .reference;
         fs::write(&path, b"v2").unwrap();
         assert!(wait_until(Duration::from_secs(8), || {
             let s = watcher.status().unwrap();
@@ -547,6 +563,27 @@ mod tests {
         assert_eq!(status.rebuilds_failed, 0);
         assert_eq!(engine.resolve(other).unwrap().name, "other.rs");
         assert!(engine.find_first_ref("editor.tmp").unwrap().is_none());
+        watcher.stop().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_tree_is_hidden_and_rename_out_keeps_the_visible_side() {
+        let root = temp_root("excluded");
+        let dir = root.join("target");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("inside.rs"), b"").unwrap();
+        let shared = shared_from_root(&root);
+        let watcher = LiveWatcher::start(shared.clone(), WatcherConfig::default()).unwrap();
+        assert!(shared.find_first_ref("inside.rs").unwrap().is_none());
+        fs::create_dir(dir.join("objects")).unwrap();
+        fs::write(dir.join("objects/a.rs"), b"").unwrap();
+        fs::rename(dir.join("inside.rs"), root.join("outside.rs")).unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            shared.find_first_ref("outside.rs").unwrap().is_some()
+        }));
+        assert_eq!(watcher.status().unwrap().rebuilds_succeeded, 0);
+        assert!(shared.find_first_ref("a.rs").unwrap().is_none());
         watcher.stop().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
