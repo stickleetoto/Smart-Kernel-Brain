@@ -1,34 +1,39 @@
-# SKB v2 development crate
+# Smart Kernel Brain v2
 
-This directory contains the isolated SKB v2 layer while the validated v1 locator core remains frozen.
+The isolated Rust crate serves filename and optional metadata searches over MCP
+stdio. The v1 installer, CLI, daemon and on-disk format stay unchanged.
 
-## Current slice
+## Run
 
-Implemented in `src/lib.rs`:
+Scan a workspace with the v1 CLI first. Use the same `SKB_HOME` for both commands.
 
-- generation-aware `FileRef { generation, file_id }`;
-- `GenerationEngine` wrapper around the v1 `SearchEngine`;
-- explicit `STALE_REFERENCE` rejection;
-- candidate root validation before activation;
-- generation increment only after successful replacement;
-- ordered batch resolution that preserves stale/missing errors;
-- regression tests for stale-reference safety.
+```powershell
+skb scan "D:\Projects"
+cargo run --release --manifest-path v2/Cargo.toml --bin mcp
+```
 
-## Validation
+Use `skb_status` for watcher health and `skb_search` to search. For example,
+`{"query":"restor conf","scope":"projects/bio","extensions":["rs"],"limit":5}`.
+Scope is relative to the scanned root. No file contents are read.
 
-Run:
+## 2.0.0 — restart correctness
 
-```bash
+- Each reference contains a UUID `session`, a `generation` and a `file_id`.
+  The Rust resolver rejects foreign sessions and stale generations. Clients
+  upgrading from alpha must discard any previous references.
+- The server subscribes to filesystem events, reconciles the workspace and
+  then accepts requests. Startup now costs one full scan. Events arriving
+  during that scan are queued for the watcher. The saved v1 index stays intact.
+- Watcher rebuild counters count event batches only. The initial scan is
+  reflected in `last_generation`. An unavailable root fails startup.
+
+## Verify
+
+```sh
 cargo fmt --manifest-path v2/Cargo.toml -- --check
 cargo clippy --manifest-path v2/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path v2/Cargo.toml
 ```
 
-The root CI also verifies the v1 frozen-core hashes before running v2 checks.
-
-## Next slice
-
-1. rebuild a candidate `FileIndex` from the active root off to the side;
-2. validate and atomically activate the candidate;
-3. expose generation-safe references over a v2 MCP surface;
-4. add filesystem change detection only after reload correctness is established.
+The integration test runs two MCP processes with a temporary index and an
+offline rename. See [BENCHMARKING.md](BENCHMARKING.md) for retrieval timings.
