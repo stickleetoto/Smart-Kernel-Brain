@@ -238,7 +238,11 @@ mod tests {
         let new = root.join("beta.rs");
         fs::write(&old, b"").unwrap();
         let shared = shared_from_root(&root);
-        let stale = shared.find_first_ref("alpha.rs").unwrap().unwrap().reference;
+        let stale = shared
+            .find_first_ref("alpha.rs")
+            .unwrap()
+            .unwrap()
+            .reference;
         shared.search(&SearchQuery::prefix("al")).unwrap();
         fs::rename(&old, &new).unwrap();
         let batch = [old, new.clone(), new.clone()];

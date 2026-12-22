@@ -38,13 +38,18 @@ impl GenerationEngine {
         if (id as usize) < base.entry_count() {
             base.entry_path(id)
         } else {
-            self.delta.added[id as usize - base.entry_count()].path.clone()
+            self.delta.added[id as usize - base.entry_count()]
+                .path
+                .clone()
         }
     }
 
     pub(crate) fn exact_ids(&self, term: &str) -> Vec<u32> {
         let mut ids = self.active_index().exact_candidates(term);
-        ids.extend(self.added_ids().filter(|&id| filename_eq(self.name(id), term)));
+        ids.extend(
+            self.added_ids()
+                .filter(|&id| filename_eq(self.name(id), term)),
+        );
         ids.retain(|&id| self.visible(id));
         ids
     }

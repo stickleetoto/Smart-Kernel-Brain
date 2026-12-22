@@ -239,7 +239,9 @@ fn run_worker(
             current.batches_seen = current.batches_seen.saturating_add(1);
         });
 
-        let incremental = paths.as_deref().map_or(Ok(None), |p| engine.refresh_files(p));
+        let incremental = paths
+            .as_deref()
+            .map_or(Ok(None), |p| engine.refresh_files(p));
         let result = incremental.and_then(|generation| match generation {
             Some(value) => Ok((value, true)),
             None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
