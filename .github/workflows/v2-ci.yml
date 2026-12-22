@@ -33,21 +33,9 @@ jobs:
           python-version: "3.x"
       - name: Verify v1 frozen core remains untouched
         run: python scripts/verify_core_freeze.py
-      - name: Capture dependency resolutions for initial lockfile review
-        if: runner.os == 'Linux'
-        run: |
-          cargo generate-lockfile
-          cargo generate-lockfile --manifest-path v2/Cargo.toml
-          python - <<'PYTHON'
-          import base64, gzip, pathlib
-          for path in ("Cargo.lock", "v2/Cargo.lock"):
-              encoded = base64.b64encode(gzip.compress(pathlib.Path(path).read_bytes())).decode()
-              for start in range(0, len(encoded), 1024):
-                  print("LOCKFILE", path, encoded[start:start + 1024])
-          PYTHON
       - name: Format v2 crate
         run: cargo fmt --manifest-path v2/Cargo.toml -- --check
       - name: Clippy v2 crate
-        run: cargo clippy --manifest-path v2/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path v2/Cargo.toml --all-targets -- -D warnings
       - name: Test v2 crate
-        run: cargo test --manifest-path v2/Cargo.toml
+        run: cargo test --locked --manifest-path v2/Cargo.toml
