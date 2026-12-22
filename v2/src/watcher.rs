@@ -171,7 +171,17 @@ fn run_worker(
         return;
     }
 
+    // Subscribe first so changes during reconciliation stay queued. Do not
+    // acknowledge startup while the saved snapshot may still be out of date.
+    let initial = match engine.rebuild_from_disk() {
+        Ok(report) => report,
+        Err(error) => {
+            let _ = ready_tx.send(Err(error.into()));
+            return;
+        }
+    };
     update_status(&status, |current| {
+        current.last_generation = initial.generation;
         current.running = true;
     });
     if ready_tx.send(Ok(())).is_err() {
@@ -329,6 +339,22 @@ mod tests {
     fn access_events_do_not_trigger_rebuild() {
         let event = Event::new(EventKind::Access(notify::event::AccessKind::Any));
         assert!(!event_requires_rebuild(&event));
+    }
+
+    #[test]
+    fn watcher_reconciles_offline_changes_before_returning() {
+        let root = temp_root("offline");
+        fs::write(root.join("old.rs"), b"").unwrap();
+        let shared = shared_from_root(&root);
+        fs::rename(root.join("old.rs"), root.join("new.rs")).unwrap();
+        let watcher = LiveWatcher::start(shared.clone(), WatcherConfig::default()).unwrap();
+        assert!(shared.find_first_ref("new.rs").unwrap().is_some());
+        assert!(shared.find_first_ref("old.rs").unwrap().is_none());
+        let status = watcher.status().unwrap();
+        assert_eq!(status.last_generation, shared.generation().unwrap());
+        assert_eq!(status.rebuilds_succeeded, 0);
+        watcher.stop().unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -314,12 +314,7 @@ fn search_prefix(
         );
     }
 
-    finalize_ranked(
-        engine,
-        ranked,
-        matching > limit,
-        include_metadata,
-    )
+    finalize_ranked(engine, ranked, matching > limit, include_metadata)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -378,12 +373,7 @@ fn search_fuzzy(
         );
     }
 
-    finalize_ranked(
-        engine,
-        ranked,
-        matching > limit,
-        include_metadata,
-    )
+    finalize_ranked(engine, ranked, matching > limit, include_metadata)
 }
 
 fn push_ranked(

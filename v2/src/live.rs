@@ -164,6 +164,8 @@ impl SharedGenerationEngine {
                 message: error.to_string(),
             })?;
 
+        // A root can disappear mid-scan. The v1 scanner skips unreadable entries.
+        validate_root(&root)?;
         let mut guard = self
             .inner
             .write()
@@ -190,17 +192,12 @@ impl SharedGenerationEngine {
 }
 
 fn validate_root(root: &str) -> Result<(), LiveIndexError> {
-    let metadata = fs::metadata(root).map_err(|error| LiveIndexError::RootUnavailable {
-        root: root.to_owned(),
-        message: error.to_string(),
-    })?;
-    if !metadata.is_dir() {
-        return Err(LiveIndexError::RootUnavailable {
+    fs::read_dir(root)
+        .map(|_| ())
+        .map_err(|error| LiveIndexError::RootUnavailable {
             root: root.to_owned(),
-            message: "path is not a directory".to_string(),
-        });
-    }
-    Ok(())
+            message: error.to_string(),
+        })
 }
 
 #[cfg(test)]
