@@ -185,3 +185,133 @@ fn passage(
         clipped,
     })
 }
+
+impl Passage {
+    fn item(&self, radius: usize, cap: usize) -> Value {
+        let focus = self.line - self.first;
+        let start = focus.saturating_sub(radius);
+        let end = (focus + radius + 1).min(self.lines.len());
+        let mut text = self.lines[start..end].join("\n");
+        let clipped = self.clipped || start > 0 || end < self.lines.len() || text.len() > cap;
+        text.truncate(text.floor_char_boundary(cap));
+        json!({
+            "path":self.file.path, "reference":self.file.reference, "line":self.line,
+            "start_line":self.first + start, "end_line":self.first + end - 1,
+            "text":text, "clipped":clipped
+        })
+    }
+}
+
+// Budget the complete serialized MCP tool result, including both representations.
+// The transport envelope and its client-provided request ID are outside this cap.
+fn frame(generation: u64, files: &[Value], truncated: bool) -> Value {
+    let data = json!({"generation":generation, "files":files, "truncated":truncated});
+    json!({
+        "content":[{"type":"text","text":data.to_string()}],
+        "structuredContent":data,
+        "isError":false
+    })
+}
+
+fn pack(
+    generation: u64,
+    passages: Vec<Passage>,
+    max_files: usize,
+    budget: usize,
+    radius: usize,
+    mut limited: bool,
+) -> Value {
+    let mut files = Vec::new();
+    let mut seen = BTreeSet::new();
+    for passage in passages {
+        if !seen.insert(passage.lines.join("\n")) {
+            continue;
+        }
+        if files.len() == max_files {
+            limited = true;
+            break;
+        }
+        // false is one byte longer than true. Reserve the larger spelling.
+        let mut fit = |item: Value| {
+            files.push(item);
+            if frame(generation, &files, false).to_string().len() <= budget {
+                true
+            } else {
+                files.pop();
+                false
+            }
+        };
+        let mut included = false;
+        let mut width = radius;
+        loop {
+            if fit(passage.item(width, usize::MAX)) {
+                included = true;
+                break;
+            }
+            if width == 0 {
+                break;
+            }
+            width /= 2;
+        }
+        if !included {
+            let mut bytes = passage.lines[passage.line - passage.first].len() / 2;
+            while bytes > 0 {
+                let item = passage.item(0, bytes);
+                if !item["text"].as_str().unwrap_or_default().is_empty() && fit(item) {
+                    included = true;
+                    break;
+                }
+                bytes /= 2;
+            }
+        }
+        limited |= !included || files.last().is_some_and(|item| item["clipped"] == true);
+    }
+    frame(generation, &files, limited)
+}
+
+impl Workspace {
+    pub fn context(
+        &self,
+        engine: &SharedGenerationEngine,
+        request: ContextRequest,
+    ) -> Result<Value, &'static str> {
+        let max_files = request.max_files.unwrap_or(4);
+        let budget = request.max_bytes.unwrap_or(16384);
+        let radius = request.context_lines.unwrap_or(3);
+        if !(1..=8).contains(&max_files) || !(1024..=65536).contains(&budget) || radius > 12 {
+            return Err("INVALID_BUDGET");
+        }
+        let terms = Terms::new(&request.query)?;
+        let selected = self.select(engine, &request, &terms)?;
+        let mut limited = selected.limited;
+        let mut passages = Vec::new();
+        for file in selected.files {
+            match self.load(engine, file.reference) {
+                Ok((_, text)) => {
+                    if let Some(found) = passage(file, &text, &terms, radius) {
+                        passages.push(found);
+                    }
+                }
+                Err("STALE_REFERENCE") => return Err("STALE_REFERENCE"),
+                Err(_) => limited = true,
+            }
+        }
+        passages.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.file.path.cmp(&b.file.path))
+        });
+        let response = pack(
+            selected.generation,
+            passages,
+            max_files,
+            budget,
+            radius,
+            limited,
+        );
+        if engine.generation().ok() != Some(selected.generation) {
+            return Err("STALE_REFERENCE");
+        }
+        Ok(response)
+    }
+}
