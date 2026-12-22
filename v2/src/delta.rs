@@ -1,0 +1,127 @@
+//! A small overlay keeps v1 file IDs stable until the next full scan.
+use crate::{GenerationEngine, ReloadError};
+use skb::hash::filename_eq;
+use skb::ResolvedFile;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_DELTA: usize = 4096;
+
+#[derive(Default)]
+pub(crate) struct Delta {
+    added: Vec<ResolvedFile>,
+    removed: HashSet<u32>,
+}
+
+impl GenerationEngine {
+    pub(crate) fn added_ids(&self) -> std::ops::Range<u32> {
+        let start = self.active_index().entry_count() as u32;
+        start..start + self.delta.added.len() as u32
+    }
+
+    pub(crate) fn visible(&self, id: u32) -> bool {
+        !self.delta.removed.contains(&id)
+    }
+
+    pub(crate) fn name(&self, id: u32) -> &str {
+        let base = self.active_index();
+        if (id as usize) < base.entry_count() {
+            base.entry_name(id)
+        } else {
+            &self.delta.added[id as usize - base.entry_count()].name
+        }
+    }
+
+    pub(crate) fn path(&self, id: u32) -> String {
+        let base = self.active_index();
+        if (id as usize) < base.entry_count() {
+            base.entry_path(id)
+        } else {
+            self.delta.added[id as usize - base.entry_count()]
+                .path
+                .clone()
+        }
+    }
+
+    pub(crate) fn exact_ids(&self, term: &str) -> Vec<u32> {
+        let mut ids = self.active_index().exact_candidates(term);
+        ids.extend(
+            self.added_ids()
+                .filter(|&id| filename_eq(self.name(id), term)),
+        );
+        ids.retain(|&id| self.visible(id));
+        ids
+    }
+
+    pub(crate) fn resolve_visible(&self, id: u32) -> Option<ResolvedFile> {
+        if !self.visible(id) || id >= self.added_ids().end {
+            return None;
+        }
+        Some(ResolvedFile {
+            file_id: id,
+            name: self.name(id).to_owned(),
+            path: self.path(id),
+        })
+    }
+
+    // Validate the entire batch before publication. None asks the watcher to
+    // reconcile the full root (directories, unknown deletions, links or overflow).
+    pub(crate) fn apply_paths(&mut self, paths: &[PathBuf]) -> Result<Option<u64>, ReloadError> {
+        let base = self.active_index();
+        let root = Path::new(&base.root);
+        let size = self.delta.added.len() + self.delta.removed.len();
+        if paths.is_empty()
+            || size + paths.len() > MAX_DELTA
+            || base.entry_count() + MAX_DELTA > u32::MAX as usize
+        {
+            return Ok(None);
+        }
+        let mut inserts = Vec::new();
+        let mut deletes = Vec::new();
+        for path in paths.iter().collect::<HashSet<_>>() {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                return Ok(None);
+            };
+            if !path.starts_with(root) || path.to_str().is_none() || path == root {
+                return Ok(None);
+            }
+            let existing = self
+                .exact_ids(name)
+                .into_iter()
+                .find(|&id| Path::new(&self.path(id)) == path);
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() && path.canonicalize().as_ref().ok() == Some(path) => {
+                    if existing.is_none() {
+                        inserts.push((name.to_owned(), path.to_string_lossy().into_owned()));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let Some(id) = existing else {
+                        return Ok(None);
+                    };
+                    deletes.push(id);
+                }
+                _ => return Ok(None),
+            }
+        }
+        if inserts.is_empty() && deletes.is_empty() {
+            return Ok(Some(self.generation()));
+        }
+        let next = self
+            .generation()
+            .checked_add(1)
+            .ok_or(ReloadError::GenerationExhausted)?;
+        inserts.sort_unstable();
+        self.delta.removed.extend(deletes);
+        for (name, path) in inserts {
+            self.delta.added.push(ResolvedFile {
+                file_id: self.added_ids().end,
+                name,
+                path,
+            });
+        }
+        self.generation = next;
+        Ok(Some(next))
+    }
+}
