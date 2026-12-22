@@ -1,6 +1,6 @@
 [package]
 name = "skb-v2"
-version = "2.7.3"
+version = "2.8.0"
 edition = "2021"
 publish = false
 description = "Generation-safe AI retrieval layer for Smart Kernel Brain v2"
