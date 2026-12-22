@@ -161,8 +161,14 @@ mod tests {
         let cases = [
             ("a.rs", "// fn fake() {}\nfn run(){ let value = 1; }"),
             ("a.py", "# def fake(): pass\ndef run():\n    value = 1"),
-            ("a.js", "// function fake() {}\nconst run = () => { const value = 1; };"),
-            ("a.c", "/* int fake(){} */\nint run(void){ int value = 1; return value; }"),
+            (
+                "a.js",
+                "// function fake() {}\nconst run = () => { const value = 1; };",
+            ),
+            (
+                "a.c",
+                "/* int fake(){} */\nint run(void){ int value = 1; return value; }",
+            ),
         ];
         for (file, source) in cases {
             let result = extract(file, source, &request()).unwrap();

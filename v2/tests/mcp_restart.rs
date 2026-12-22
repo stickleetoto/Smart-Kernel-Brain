@@ -86,7 +86,10 @@ fn opt_in_mcp_search_symbol_read_and_grep_round_trip() {
         };
         let search = call("skb_search", json!({"query":"main.rs"}));
         let reference = &search["results"][0]["reference"];
-        let result = call("skb_symbol", json!({"reference":reference,"kind":"function"}));
+        let result = call(
+            "skb_symbol",
+            json!({"reference":reference,"kind":"function"}),
+        );
         let symbol = &result["symbols"][0];
         assert_eq!(symbol["name"], "greet");
         let read = call(
@@ -96,7 +99,10 @@ fn opt_in_mcp_search_symbol_read_and_grep_round_trip() {
             }),
         );
         assert_eq!(read["text"], source.strip_prefix("// comment\n").unwrap());
-        let grep = call("skb_grep", json!({"references":[reference],"query":"println"}));
+        let grep = call(
+            "skb_grep",
+            json!({"references":[reference],"query":"println"}),
+        );
         assert_eq!(grep["matches"][0]["line"], 3);
     }
     assert!(child.wait().unwrap().success());
