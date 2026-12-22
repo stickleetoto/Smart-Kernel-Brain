@@ -215,7 +215,9 @@ fn tool_call(
             let workspace = workspace.ok_or((-32602, "CONTENT_DISABLED".to_string()))?;
             let invalid = |_: serde_json::Error| (-32602, "invalid tool arguments".to_owned());
             let result = match name {
-                "skb_read" => workspace.read(engine, serde_json::from_value(args).map_err(invalid)?),
+                "skb_read" => {
+                    workspace.read(engine, serde_json::from_value(args).map_err(invalid)?)
+                }
                 _ => workspace.grep(engine, serde_json::from_value(args).map_err(invalid)?),
             };
             match result {

@@ -34,8 +34,25 @@ fn allowed(relative: &Path) -> bool {
     let ext = relative.extension().and_then(|v| v.to_str()).unwrap_or("");
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "rs" | "py" | "js" | "mjs" | "jsx" | "ts" | "tsx" | "c" | "h" | "cpp" | "hpp"
-            | "cs" | "java" | "go" | "kt" | "swift" | "md" | "txt" | "css" | "html"
+        "rs" | "py"
+            | "js"
+            | "mjs"
+            | "jsx"
+            | "ts"
+            | "tsx"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "java"
+            | "go"
+            | "kt"
+            | "swift"
+            | "md"
+            | "txt"
+            | "css"
+            | "html"
     )
 }
 
@@ -124,7 +141,11 @@ impl Workspace {
         let (_, text) = self.load(engine, request.reference)?;
         let mut fragment = String::new();
         let mut truncated = false;
-        for line in text.split_inclusive('\n').skip(start - 1).take(end - start + 1) {
+        for line in text
+            .split_inclusive('\n')
+            .skip(start - 1)
+            .take(end - start + 1)
+        {
             let left = budget - fragment.len();
             if line.len() > left {
                 fragment.push_str(&line[..line.floor_char_boundary(left)]);
