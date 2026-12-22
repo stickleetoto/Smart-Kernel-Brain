@@ -45,16 +45,14 @@ fn manifest(name: &str) -> bool {
 pub(super) fn visible_path(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let text = path.to_str()?;
+    if crate::delta::excluded(path) {
+        return None;
+    }
     if text.len() > 1024 || !(allowed(path) || (manifest(name) && safe_components(path))) {
         return None;
     }
     let portable = text.replace('\\', "/");
-    if portable.split('/').any(|p| {
-        matches!(
-            p,
-            "node_modules" | "target" | "dist" | "__pycache__" | "vendor"
-        )
-    }) {
+    if portable.split('/').any(|p| p == "vendor") {
         return None;
     }
     Some(portable)

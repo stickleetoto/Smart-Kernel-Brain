@@ -160,7 +160,7 @@ fn tool_list(enabled: bool) -> Value {
         }
         tools.push(json!({
             "name":"skb_context",
-            "description":"Rank source passages by query, declaration and optional Git signal. Returns relative paths and 1-based lines. The byte cap includes both MCP representations.",
+            "description":"Rank source passages by query, declaration and optional Git signal. Prefer a narrow scope. Check coverage.partial for incomplete retrieval and truncated for output limits. The byte cap includes both MCP representations.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["query"],
                 "properties":{
                     "query":{"type":"string","minLength":1,"maxLength":256},
@@ -304,6 +304,7 @@ fn tool_call(
                     "batches_seen": status.batches_seen,
                     "data_events_skipped": status.data_events_skipped,
                     "incremental_batches": status.incremental_batches,
+                    "unchanged_batches": status.unchanged_batches,
                     "rebuilds_succeeded": status.rebuilds_succeeded,
                     "rebuilds_failed": status.rebuilds_failed,
                     "last_generation": status.last_generation,

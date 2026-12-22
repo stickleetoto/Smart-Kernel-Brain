@@ -8,7 +8,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+const MAX_PROBES: usize = 2048;
+const SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 32;
+const LITERAL: usize = 300;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +54,7 @@ impl Terms {
             .iter()
             .filter(|w| folded.contains(w.as_str()))
             .count();
-        matches * 10 + 15 * usize::from(folded.contains(&self.phrase))
+        matches * 10 + LITERAL * usize::from(folded.contains(&self.phrase))
     }
 }
 
@@ -65,7 +68,16 @@ struct Candidate {
 struct Selection {
     generation: u64,
     files: Vec<Candidate>,
-    limited: bool,
+    coverage: Coverage,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Coverage {
+    eligible: usize,
+    checked: usize,
+    skipped: usize,
+    bytes: u64,
+    partial: bool,
 }
 
 impl Workspace {
@@ -76,11 +88,11 @@ impl Workspace {
         terms: &Terms,
     ) -> Result<Selection, &'static str> {
         let prefix = scope(request.scope.as_deref())?;
-        let mut limited = false;
+        let mut coverage = Coverage::default();
         let mut changed = BTreeSet::new();
         if request.prefer_changed {
             let (changes, more) = self.change_list(&prefix, 1024)?;
-            limited = more;
+            coverage.partial = more;
             changed.extend(changes.into_iter().map(|entry| entry.path));
         }
         let mut files = BTreeMap::new();
@@ -88,6 +100,7 @@ impl Workspace {
             if !allowed(Path::new(path)) {
                 return;
             }
+            coverage.eligible += 1;
             let local = &path[prefix.len()..];
             let name = local.rsplit('/').next().unwrap_or(local);
             let path_score = terms.score(name) * 2 + terms.score(local);
@@ -95,9 +108,9 @@ impl Workspace {
             let priority = path_score + usize::from(changed) * 20;
             let key = (Reverse(priority), path.to_owned());
             files.insert(key, (reference, path_score, changed));
-            if files.len() > MAX_CANDIDATES {
+            if files.len() > MAX_PROBES {
                 files.pop_last();
-                limited = true;
+                coverage.partial = true;
             }
         })?;
         let files = files
@@ -112,7 +125,7 @@ impl Workspace {
         Ok(Selection {
             generation,
             files,
-            limited,
+            coverage,
         })
     }
 }
@@ -120,6 +133,7 @@ impl Workspace {
 struct Passage {
     file: Candidate,
     score: usize,
+    literal: bool,
     line: usize,
     first: usize,
     lines: Vec<String>,
@@ -140,7 +154,7 @@ fn passage(file: Candidate, text: &str, terms: &Terms, radius: usize) -> Option<
             anchor = index;
         }
     }
-    if best == 0 && file.path_score == 0 {
+    if best == 0 {
         return None;
     }
     // Prefer a declaration to an equally relevant use or comment.
@@ -164,7 +178,7 @@ fn passage(file: Candidate, text: &str, terms: &Terms, radius: usize) -> Option<
             }
         }
     }
-    let score = file.path_score + best * 4 + 15 * usize::from(file.changed);
+    let score = file.path_score.min(80) + best * 4 + 15 * usize::from(file.changed);
     let first = anchor.saturating_sub(radius);
     let end = (anchor + radius + 1).min(lines.len());
     let mut clipped = false;
@@ -178,6 +192,7 @@ fn passage(file: Candidate, text: &str, terms: &Terms, radius: usize) -> Option<
     Some(Passage {
         file,
         score,
+        literal: best >= LITERAL,
         line: anchor + 1,
         first: first + 1,
         lines,
@@ -203,8 +218,10 @@ impl Passage {
 
 // Budget the complete serialized MCP tool result, including both representations.
 // The transport envelope and its client-provided request ID are outside this cap.
-fn frame(generation: u64, files: &[Value], truncated: bool) -> Value {
-    let data = json!({"generation":generation, "files":files, "truncated":truncated});
+fn frame(generation: u64, files: &[Value], truncated: bool, coverage: &Coverage) -> Value {
+    let data = json!({
+        "generation":generation, "files":files, "truncated":truncated, "coverage":coverage
+    });
     json!({
         "content":[{"type":"text","text":data.to_string()}],
         "structuredContent":data,
@@ -218,8 +235,9 @@ fn pack(
     max_files: usize,
     budget: usize,
     radius: usize,
-    mut limited: bool,
+    coverage: &Coverage,
 ) -> Value {
+    let mut limited = false;
     let mut files = Vec::new();
     let mut seen = BTreeSet::new();
     for passage in passages {
@@ -233,7 +251,7 @@ fn pack(
         // false is one byte longer than true. Reserve the larger spelling.
         let mut fit = |item: Value| {
             files.push(item);
-            if frame(generation, &files, false).to_string().len() <= budget {
+            if frame(generation, &files, false, coverage).to_string().len() <= budget {
                 true
             } else {
                 files.pop();
@@ -265,7 +283,7 @@ fn pack(
         }
         limited |= !included || files.last().is_some_and(|item| item["clipped"] == true);
     }
-    frame(generation, &files, limited)
+    frame(generation, &files, limited, coverage)
 }
 
 impl Workspace {
@@ -282,18 +300,45 @@ impl Workspace {
         }
         let terms = Terms::new(&request.query)?;
         let selected = self.select(engine, &request, &terms)?;
-        let mut limited = selected.limited;
-        let mut passages = Vec::new();
+        let mut coverage = selected.coverage;
+        let mut remaining = SCAN_BYTES;
+        let mut rules = super::policy::Rules::default();
+        let mut shortlist = BTreeMap::new();
         for file in selected.files {
-            match self.load(engine, file.reference) {
-                Ok((_, text)) => {
-                    if let Some(found) = passage(file, &text, &terms, radius) {
-                        passages.push(found);
-                    }
-                }
-                Err("STALE_REFERENCE") => return Err("STALE_REFERENCE"),
-                Err(_) => limited = true,
+            if remaining == 0 {
+                coverage.partial = true;
+                break;
             }
+            let text =
+                match self.load_with_rules(engine, file.reference, &mut rules, &mut remaining) {
+                    Ok((_, text)) => text,
+                    Err("STALE_REFERENCE") => return Err("STALE_REFERENCE"),
+                    Err(_) => {
+                        coverage.skipped += 1;
+                        coverage.partial = true;
+                        continue;
+                    }
+                };
+            coverage.checked += 1;
+            let score = terms.score(&text);
+            if score == 0 {
+                continue;
+            }
+            // Strongest literal wins even when every word occurs in a decoy path.
+            let priority = score + file.path_score.min(40) + 15 * usize::from(file.changed);
+            shortlist.insert((Reverse(priority), file.path.clone()), (file, text));
+            if shortlist.len() > MAX_CANDIDATES {
+                shortlist.pop_last();
+                coverage.partial = true;
+            }
+        }
+        coverage.bytes = SCAN_BYTES - remaining;
+        let mut passages: Vec<_> = shortlist
+            .into_values()
+            .filter_map(|(file, text)| passage(file, &text, &terms, radius))
+            .collect();
+        if passages.iter().any(|p| p.literal) {
+            passages.retain(|p| p.literal);
         }
         passages.sort_by(|a, b| {
             b.score
@@ -306,7 +351,7 @@ impl Workspace {
             max_files,
             budget,
             radius,
-            limited,
+            &coverage,
         );
         if engine.generation().ok() != Some(selected.generation) {
             return Err("STALE_REFERENCE");

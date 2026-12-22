@@ -182,6 +182,65 @@ impl GenerationEngine {
         })
     }
 
+    // Complete sparse auto-prefix results without scoring edit distance for
+    // the whole workspace. Explicit prefix searches keep their strict meaning.
+    pub(crate) fn fill_substrings(&self, query: &SearchQuery, result: &mut SearchResponse) {
+        let term = query.term.to_lowercase();
+        if term.chars().count() < 3 {
+            return;
+        }
+        let base = self.active_index();
+        let postings = (normalize_fuzzy_text(&term) == term)
+            .then(|| {
+                self.trigrams
+                    .get_or_init(|| crate::trigram::Trigrams::build(base))
+            })
+            .and_then(Option::as_ref)
+            .and_then(|index| index.rarest(&term));
+        let extensions = normalize_extensions(&query.extensions);
+        let path = query.path_contains.as_deref().map(normalize_path_text);
+        let scope = query.scope.as_deref().map(normalize_scope_text);
+        let mut consider = |id| {
+            if !self.visible(id) {
+                return false;
+            }
+            let name = self.name(id).to_lowercase();
+            if name.starts_with(&term) || !name.contains(&term) {
+                return false;
+            }
+            if !candidate_matches(
+                self,
+                id,
+                &extensions,
+                path.as_deref(),
+                scope.as_deref(),
+                &query.metadata,
+            ) {
+                return false;
+            }
+            if result.hits.len() == query.effective_limit() {
+                result.truncated = true;
+                return true;
+            }
+            result.hits.push(materialize_hit(
+                self,
+                id,
+                899,
+                SearchMatchKind::Substring,
+                query.include_metadata,
+            ));
+            false
+        };
+        if let Some(ids) = postings {
+            ids.iter()
+                .copied()
+                .chain(self.added_ids())
+                .any(&mut consider);
+        } else {
+            (0..self.added_ids().end).any(consider);
+        }
+    }
+
     pub fn search(&self, query: &SearchQuery) -> SearchResponse {
         search_index(self, query)
     }
@@ -493,6 +552,9 @@ fn candidate_matches(
         return false;
     }
 
+    if !engine.searchable(file_id) {
+        return false;
+    }
     if path_contains.is_none() && scope.is_none() && !metadata_filter.is_active() {
         return true;
     }
@@ -896,6 +958,28 @@ mod tests {
         let (next, _) = FileIndex::scan(&root).unwrap();
         indexed.replace_index(next).unwrap();
         assert!(indexed.trigrams.get().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replacing_the_base_resets_cached_directory_exclusions() {
+        let root = temp_root("exclusion-reset");
+        fs::create_dir(root.join("target")).unwrap();
+        let hidden = root.join("target/example.rs");
+        let visible = root.join("example.rs");
+        fs::write(&hidden, b"").unwrap();
+        let mut engine = engine_from_root(&root);
+        let query = SearchQuery::prefix("example");
+        assert!(engine.search(&query).hits.is_empty());
+        assert!(engine.find_first_ref("example.rs").is_none());
+        fs::rename(&hidden, &visible).unwrap();
+        let index = FileIndex::scan(&root).unwrap().0;
+        engine.replace_index(index).unwrap();
+        assert_eq!(engine.search(&query).hits.len(), 1);
+        fs::rename(&visible, &hidden).unwrap();
+        let index = FileIndex::scan(&root).unwrap().0;
+        engine.replace_index(index).unwrap();
+        assert!(engine.search(&query).hits.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

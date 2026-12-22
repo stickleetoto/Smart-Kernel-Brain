@@ -1,6 +1,7 @@
 use crate::{LiveIndexError, ReloadError, SharedGenerationEngine};
-use notify::event::ModifyKind;
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ pub struct WatcherStatus {
     pub events_seen: u64,
     pub batches_seen: u64,
     pub data_events_skipped: u64,
+    pub unchanged_batches: u64,
     pub incremental_batches: u64,
     pub rebuilds_succeeded: u64,
     pub rebuilds_failed: u64,
@@ -93,6 +95,7 @@ impl LiveWatcher {
             events_seen: 0,
             batches_seen: 0,
             data_events_skipped: 0,
+            unchanged_batches: 0,
             incremental_batches: 0,
             rebuilds_succeeded: 0,
             rebuilds_failed: 0,
@@ -204,8 +207,8 @@ fn run_worker(
             }
         };
 
-        let mut paths = Some(Vec::new());
-        if !handle_event_result(first, &status, &mut paths) {
+        let mut paths = Batch::default();
+        if !handle_event_result(first, &root, &status, &mut paths) {
             continue;
         }
 
@@ -222,7 +225,7 @@ fn run_worker(
             let wait = deadline.saturating_duration_since(now).min(IDLE_POLL);
             match event_rx.recv_timeout(wait) {
                 Ok(event) => {
-                    if handle_event_result(event, &status, &mut paths) {
+                    if handle_event_result(event, &root, &status, &mut paths) {
                         deadline = batch_deadline(started, Instant::now(), config.debounce);
                     }
                 }
@@ -239,16 +242,18 @@ fn run_worker(
             current.batches_seen = current.batches_seen.saturating_add(1);
         });
 
-        let incremental = paths
-            .as_deref()
-            .map_or(Ok(None), |p| engine.refresh_files(p));
-        let result = incremental.and_then(|generation| match generation {
-            Some(value) => Ok((value, true)),
-            None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
-        });
+        let before = engine.generation().ok();
+        let result = paths
+            .apply(&engine)
+            .and_then(|generation| match generation {
+                Some(value) => Ok((value, true)),
+                None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
+            });
         match result {
             Ok((generation, partial)) => update_status(&status, |current| {
-                if partial {
+                if partial && before == Some(generation) {
+                    current.unchanged_batches += 1;
+                } else if partial {
                     current.incremental_batches += 1;
                 } else {
                     current.rebuilds_succeeded += 1;
@@ -283,13 +288,84 @@ fn build_watcher(
     })?)
 }
 
+#[derive(Default)]
+struct Batch {
+    paths: BTreeMap<PathBuf, Change>,
+    full: bool,
+}
+
+#[derive(Default)]
+struct Change {
+    created: bool,
+    structural: bool,
+}
+
+impl Batch {
+    fn add(&mut self, event: Event) {
+        if self.full || event.need_rescan() || event.paths.is_empty() {
+            self.full = true;
+            return;
+        }
+        let created = matches!(event.kind, EventKind::Create(_));
+        let structural = match event.kind {
+            EventKind::Create(CreateKind::File | CreateKind::Any)
+            | EventKind::Remove(RemoveKind::File | RemoveKind::Any)
+            | EventKind::Modify(ModifyKind::Name(_)) => true,
+            // ReadDirectoryChangesW reports ordinary edits as Modify(Any).
+            // Check final membership instead of discarding an ambiguous event.
+            EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(_)) => false,
+            _ => {
+                self.full = true;
+                return;
+            }
+        };
+        for path in event.paths {
+            let change = self.paths.entry(path).or_default();
+            change.created |= created;
+            change.structural |= structural;
+            if self.paths.len() > 256 {
+                self.full = true;
+                break;
+            }
+        }
+    }
+
+    fn apply(self, engine: &SharedGenerationEngine) -> Result<Option<u64>, LiveIndexError> {
+        if self.full {
+            return Ok(None);
+        }
+        let mut paths = Vec::new();
+        for (path, change) in self.paths {
+            let meta = std::fs::symlink_metadata(&path);
+            // A temporary file created and consumed by one atomic save may
+            // already have vanished. Never suppress a known indexed removal.
+            let transient = change.created
+                && matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+            let directory_notice = !change.structural && meta.is_ok_and(|m| m.is_dir());
+            if transient || directory_notice {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if engine.find_first_ref(name)?.is_none() {
+                        continue;
+                    }
+                }
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return engine.generation().map(Some);
+        }
+        engine.refresh_files(&paths)
+    }
+}
+
 fn handle_event_result(
     result: notify::Result<Event>,
+    root: &std::path::Path,
     status: &Arc<Mutex<WatcherStatus>>,
-    paths: &mut Option<Vec<PathBuf>>,
+    paths: &mut Batch,
 ) -> bool {
     match result {
-        Ok(event) => {
+        Ok(mut event) => {
             let rebuild = event_requires_rebuild(&event);
             update_status(status, |current| {
                 if !rebuild && matches!(event.kind, EventKind::Modify(_)) {
@@ -298,30 +374,22 @@ fn handle_event_result(
                 current.events_seen = current.events_seen.saturating_add(1);
             });
             if rebuild {
-                use notify::event::{CreateKind, RemoveKind};
-                if let Some(batch) = paths {
-                    let structural = matches!(
-                        event.kind,
-                        EventKind::Create(CreateKind::File | CreateKind::Any)
-                            | EventKind::Remove(RemoveKind::File | RemoveKind::Any)
-                            | EventKind::Modify(ModifyKind::Name(_))
-                    );
-                    if !structural
-                        || event.need_rescan()
-                        || event.paths.is_empty()
-                        || batch.len() + event.paths.len() > 256
-                    {
-                        *paths = None;
-                    } else {
-                        batch.extend(event.paths);
+                // A rename can cross the exclusion boundary. Keep the visible side.
+                if !event.need_rescan() && !event.paths.is_empty() {
+                    event
+                        .paths
+                        .retain(|path| !path.strip_prefix(root).is_ok_and(crate::delta::excluded));
+                    if event.paths.is_empty() {
+                        return false;
                     }
                 }
+                paths.add(event);
             }
             rebuild
         }
         Err(error) => {
             record_error(status, error.to_string());
-            *paths = None;
+            paths.full = true;
             true
         }
     }
@@ -332,8 +400,8 @@ fn batch_deadline(start: Instant, now: Instant, debounce: Duration) -> Instant {
 }
 
 fn event_requires_rebuild(event: &Event) -> bool {
-    // Metadata is queried on demand. Only skip unambiguous data changes;
-    // generic modifications can represent structural changes on some backends.
+    // Pure data writes do not affect the filename index. Other modifications
+    // enter the batch for reconciliation, even if they are likely writes.
     event.need_rescan()
         || !matches!(
             event.kind,
@@ -439,6 +507,88 @@ mod tests {
     }
 
     #[test]
+    fn generic_modify_reconciles_membership_and_retains_known_references() {
+        use notify::event::Flag;
+
+        let root = temp_root("generic").canonicalize().unwrap();
+        let path = root.join("notes.txt");
+        fs::write(&path, b"v1").unwrap();
+        let engine = shared_from_root(&root);
+        let before = engine.generation().unwrap();
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.clone());
+        let mut batch = Batch::default();
+        for _ in 0..300 {
+            batch.add(event.clone());
+        }
+        assert_eq!(batch.apply(&engine).unwrap(), Some(before));
+        let mut loss = Batch::default();
+        loss.add(event.clone().set_flag(Flag::Rescan));
+        assert_eq!(loss.apply(&engine).unwrap(), None);
+        fs::remove_file(path).unwrap();
+        let mut gone = Batch::default();
+        gone.add(event);
+        assert_eq!(gone.apply(&engine).unwrap(), Some(before + 1));
+        assert!(engine.find_first_ref("notes.txt").unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_edit_and_atomic_save_do_not_rescan_or_stale_other_files() {
+        let root = temp_root("ordinary-save");
+        let path = root.join("editor.rs");
+        fs::write(&path, b"v1").unwrap();
+        fs::write(root.join("other.rs"), b"").unwrap();
+        let engine = shared_from_root(&root);
+        let watcher = LiveWatcher::start(engine.clone(), WatcherConfig::default()).unwrap();
+        let other = engine
+            .find_first_ref("other.rs")
+            .unwrap()
+            .unwrap()
+            .reference;
+        fs::write(&path, b"v2").unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            let s = watcher.status().unwrap();
+            s.unchanged_batches + s.data_events_skipped + s.rebuilds_succeeded > 0
+        }));
+        let before = watcher.status().unwrap().batches_seen;
+        let temp = root.join("editor.tmp");
+        fs::write(&temp, b"v3").unwrap();
+        fs::rename(&temp, &path).unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            let s = watcher.status().unwrap();
+            s.unchanged_batches + s.rebuilds_succeeded + s.incremental_batches > before
+        }));
+        let status = watcher.status().unwrap();
+        assert_eq!(status.rebuilds_succeeded, 0, "{status:?}");
+        assert_eq!(status.rebuilds_failed, 0);
+        assert_eq!(engine.resolve(other).unwrap().name, "other.rs");
+        assert!(engine.find_first_ref("editor.tmp").unwrap().is_none());
+        watcher.stop().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_tree_is_hidden_and_rename_out_keeps_the_visible_side() {
+        let root = temp_root("excluded");
+        let dir = root.join("target");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("inside.rs"), b"").unwrap();
+        let shared = shared_from_root(&root);
+        let watcher = LiveWatcher::start(shared.clone(), WatcherConfig::default()).unwrap();
+        assert!(shared.find_first_ref("inside.rs").unwrap().is_none());
+        fs::create_dir(dir.join("objects")).unwrap();
+        fs::write(dir.join("objects/a.rs"), b"").unwrap();
+        fs::rename(dir.join("inside.rs"), root.join("outside.rs")).unwrap();
+        assert!(wait_until(Duration::from_secs(8), || {
+            shared.find_first_ref("outside.rs").unwrap().is_some()
+        }));
+        assert_eq!(watcher.status().unwrap().rebuilds_succeeded, 0);
+        assert!(shared.find_first_ref("a.rs").unwrap().is_none());
+        watcher.stop().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_watcher_tracks_create_rename_and_delete() {
         let root = temp_root("native-events");
         fs::write(root.join("alpha.txt"), b"alpha").unwrap();
@@ -471,8 +621,9 @@ mod tests {
 
         assert!(wait_until(Duration::from_secs(2), || {
             let status = watcher.status().unwrap();
-            status.events_seen >= 3 && status.rebuilds_succeeded + status.incremental_batches >= 3
+            status.events_seen >= 3 && status.incremental_batches >= 3
         }));
+        assert_eq!(watcher.status().unwrap().rebuilds_succeeded, 0);
         watcher.stop().unwrap();
         fs::remove_dir_all(root).unwrap();
     }

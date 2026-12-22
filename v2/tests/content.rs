@@ -59,3 +59,66 @@ fn source_windows_grep_and_policy_share_the_same_guard() {
     drop(workspace);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ignored_and_sensitive_files_stay_out_of_all_source_tools() {
+    let root = std::env::temp_dir().join(format!("skb-rules-{}", Uuid::new_v4()));
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("private")).unwrap();
+    let denied = [
+        "api_keys.txt",
+        "API-Key.md",
+        "token.txt",
+        "passwd.txt",
+        "wallet_seed.md",
+        "id_ed25519.txt",
+        "src/internal.rs",
+        "src/local.rs",
+        "private/hidden.rs",
+    ];
+    for path in denied {
+        fs::write(root.join(path), "fn audit_canary() {}").unwrap();
+    }
+    fs::write(root.join("src/tokenizer.rs"), "pub fn parse() {}").unwrap();
+    let engine = SharedGenerationEngine::from_parts(
+        FileIndex::scan(&root).unwrap().0,
+        UsageState::default(),
+        root.join("state.json"),
+    );
+    let ws = Workspace::open(&engine, &root).unwrap();
+    let lookup = |name| engine.find_first_ref(name).unwrap().unwrap().reference;
+    let read = |reference| {
+        let args = json!({"reference":reference,"start_line":1,"end_line":1});
+        ws.read(&engine, serde_json::from_value(args).unwrap())
+    };
+    let old = lookup("internal.rs");
+    assert!(read(old).is_ok());
+    fs::write(
+        root.join(".gitignore"),
+        "/src/i*.rs\nprivate/\ntokenizer.rs\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/.gitignore"), "!tokenizer.rs\n/local.rs\n").unwrap();
+    fs::write(root.join("private/.gitignore"), "!hidden.rs\n").unwrap();
+    assert_eq!(read(old).unwrap_err(), "CONTENT_DENIED");
+    assert!(read(lookup("tokenizer.rs")).is_ok());
+    for path in denied {
+        let reference = lookup(path.rsplit('/').next().unwrap());
+        assert_eq!(read(reference).unwrap_err(), "CONTENT_DENIED", "{path}");
+        let grep = json!({"references":[reference],"query":"audit_canary"});
+        assert!(ws
+            .grep(&engine, serde_json::from_value(grep).unwrap())
+            .is_err());
+        let symbol = json!({"reference":reference});
+        assert!(ws
+            .symbols(&engine, serde_json::from_value(symbol).unwrap())
+            .is_err());
+    }
+    let request = serde_json::from_value(json!({"query":"audit_canary"})).unwrap();
+    let result = ws.context(&engine, request).unwrap();
+    assert_eq!(result["structuredContent"]["files"], json!([]));
+    fs::write(root.join("src/.gitignore"), [255]).unwrap();
+    assert_eq!(read(lookup("tokenizer.rs")).unwrap_err(), "CONTENT_DENIED");
+    drop(ws);
+    fs::remove_dir_all(root).unwrap();
+}

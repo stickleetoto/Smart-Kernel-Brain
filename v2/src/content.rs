@@ -2,6 +2,7 @@
 mod changes;
 mod context;
 pub use context::ContextRequest;
+mod policy;
 mod project;
 pub use project::ProjectRequest;
 mod symbols;
@@ -32,9 +33,7 @@ fn safe_components(relative: &Path) -> bool {
             || lower.contains(':')
             || lower.contains('\\')
             || lower.contains(char::REPLACEMENT_CHARACTER)
-            || ["secret", "credential", "password", "private_key", "id_rsa"]
-                .iter()
-                .any(|term| lower.contains(term))
+            || policy::sensitive(&lower)
         {
             return false;
         }
@@ -89,6 +88,22 @@ impl Workspace {
         engine: &SharedGenerationEngine,
         reference: FileRef,
     ) -> Result<(String, String), &'static str> {
+        let mut remaining = MAX_FILE + 1;
+        self.load_with_rules(
+            engine,
+            reference,
+            &mut policy::Rules::default(),
+            &mut remaining,
+        )
+    }
+
+    fn load_with_rules(
+        &self,
+        engine: &SharedGenerationEngine,
+        reference: FileRef,
+        rules: &mut policy::Rules,
+        remaining: &mut u64,
+    ) -> Result<(String, String), &'static str> {
         let resolved = engine.resolve(reference).map_err(|_| "STALE_REFERENCE")?;
         let path = Path::new(&resolved.path);
         let relative = path.strip_prefix(&self.root).map_err(|_| DENIED)?;
@@ -106,6 +121,7 @@ impl Workspace {
         if path.canonicalize().map_err(|_| DENIED)? != path {
             return Err(DENIED);
         }
+        rules.check(self, relative)?;
         let file = self.dir.open(relative).map_err(|_| DENIED)?.into_std();
         let meta = file.metadata().map_err(|_| DENIED)?;
         if !meta.is_file() || meta.len() > MAX_FILE {
@@ -115,10 +131,18 @@ impl Workspace {
         if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
             return Err(DENIED);
         }
+        if meta.len() > *remaining {
+            return Err("SCAN_LIMIT");
+        }
         let mut bytes = Vec::new();
-        file.take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| DENIED)?;
+        let result = file
+            .take((*remaining).min(MAX_FILE + 1))
+            .read_to_end(&mut bytes);
+        *remaining -= bytes.len() as u64;
+        result.map_err(|_| DENIED)?;
+        if bytes.len() as u64 != meta.len() {
+            return Err("FILE_CHANGED");
+        }
         if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
             return Err("UNSUPPORTED_FILE");
         }

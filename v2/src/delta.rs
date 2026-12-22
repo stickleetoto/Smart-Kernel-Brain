@@ -5,13 +5,33 @@ use skb::ResolvedFile;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
 
 const MAX_DELTA: usize = 4096;
+
+// Match complete components below the workspace, never the root's own name.
+pub(crate) fn excluded(relative: &Path) -> bool {
+    relative.iter().any(|part| {
+        [
+            ".git",
+            "node_modules",
+            "target",
+            "dist",
+            "__pycache__",
+            ".venv",
+        ]
+        .iter()
+        .any(|name| part.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+    })
+}
 
 #[derive(Default)]
 pub(crate) struct Delta {
     added: Vec<ResolvedFile>,
     removed: HashSet<u32>,
+    // One byte per immutable base path. A full replacement drops the cache.
+    inclusion: OnceLock<Vec<AtomicU8>>,
 }
 
 impl GenerationEngine {
@@ -44,18 +64,43 @@ impl GenerationEngine {
         }
     }
 
+    pub(crate) fn searchable(&self, id: u32) -> bool {
+        if !self.visible(id) {
+            return false;
+        }
+        let base = self.active_index();
+        let init = || (0..base.entry_count()).map(|_| AtomicU8::new(0)).collect();
+        let flags = self.delta.inclusion.get_or_init(init);
+        let Some(flag) = flags.get(id as usize) else {
+            // Added paths are filtered before insertion.
+            return true;
+        };
+        // Concurrent readers can independently compute the same immutable
+        // answer. The flag publishes no other state.
+        match flag.load(Ordering::Relaxed) {
+            0 => {
+                let hidden = Path::new(&base.entry_path(id))
+                    .strip_prefix(&base.root)
+                    .is_ok_and(excluded);
+                flag.store(if hidden { 2 } else { 1 }, Ordering::Relaxed);
+                !hidden
+            }
+            value => value == 1,
+        }
+    }
+
     pub(crate) fn exact_ids(&self, term: &str) -> Vec<u32> {
         let mut ids = self.active_index().exact_candidates(term);
         ids.extend(
             self.added_ids()
                 .filter(|&id| filename_eq(self.name(id), term)),
         );
-        ids.retain(|&id| self.visible(id));
+        ids.retain(|&id| self.searchable(id));
         ids
     }
 
     pub(crate) fn resolve_visible(&self, id: u32) -> Option<ResolvedFile> {
-        if !self.visible(id) || id >= self.added_ids().end {
+        if id >= self.added_ids().end || !self.searchable(id) {
             return None;
         }
         Some(ResolvedFile {
@@ -85,6 +130,9 @@ impl GenerationEngine {
             };
             if !path.starts_with(root) || path.to_str().is_none() || path == root {
                 return Ok(None);
+            }
+            if path.strip_prefix(root).is_ok_and(excluded) {
+                continue;
             }
             let existing = self
                 .exact_ids(name)

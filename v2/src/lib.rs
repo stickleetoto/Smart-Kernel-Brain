@@ -164,7 +164,7 @@ impl GenerationEngine {
 
     pub fn find_first_ref(&self, filename: &str) -> Option<LeanFileRefV2> {
         if let Some(hit) = self.engine.find_first_ref(filename) {
-            if self.visible(hit.file_id) {
+            if self.searchable(hit.file_id) {
                 return Some(LeanFileRefV2 {
                     reference: self.file_ref(hit.file_id),
                     hot_cache_hit: hit.hot_cache_hit,
