@@ -16,6 +16,18 @@ Use `skb_status` for watcher health and `skb_search` to search. For example,
 `{"query":"restor conf","scope":"projects/bio","extensions":["rs"],"limit":5}`.
 Scope is relative to the scanned root. No file contents are read.
 
+## 2.1.0 — watcher and search performance
+
+- Data-only edits can skip a filename scan. Observe `data_events_skipped`
+  via `skb_status`. Metadata is fetched on demand. Create, rename, delete,
+  uncertain changes and rescan flags still trigger a full rebuild.
+- A continuous burst can defer a batch for at most two seconds after its
+  first relevant event. Queueing and scan time are additional.
+- The first prefix query per generation lazily sorts file IDs. Repeated
+  prefix queries use binary search. Exact-only workloads skip this cost.
+- Fuzzy retrieval prepares the query once and uses a stack buffer for short
+  ASCII comparisons. Unicode comparisons use scalar values.
+
 ## 2.0.0 — restart correctness
 
 - Each reference contains a UUID `session`, a `generation` and a `file_id`.
