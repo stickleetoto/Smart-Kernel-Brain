@@ -1,4 +1,6 @@
 //! Explicitly enabled, read-only source access. No client-supplied paths.
+mod project;
+pub use project::ProjectRequest;
 mod symbols;
 pub use symbols::SymbolRequest;
 
