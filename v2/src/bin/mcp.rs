@@ -183,6 +183,7 @@ fn tool_call(
                     "running": status.running,
                     "events_seen": status.events_seen,
                     "batches_seen": status.batches_seen,
+                    "data_events_skipped": status.data_events_skipped,
                     "rebuilds_succeeded": status.rebuilds_succeeded,
                     "rebuilds_failed": status.rebuilds_failed,
                     "last_generation": status.last_generation,

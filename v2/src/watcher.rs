@@ -1,4 +1,5 @@
 use crate::{LiveIndexError, ReloadError, SharedGenerationEngine};
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::error::Error;
 use std::fmt;
@@ -9,6 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(250);
+const MAX_BATCH_AGE: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub struct WatcherStatus {
     pub running: bool,
     pub events_seen: u64,
     pub batches_seen: u64,
+    pub data_events_skipped: u64,
     pub rebuilds_succeeded: u64,
     pub rebuilds_failed: u64,
     pub last_generation: u64,
@@ -88,6 +91,7 @@ impl LiveWatcher {
             running: false,
             events_seen: 0,
             batches_seen: 0,
+            data_events_skipped: 0,
             rebuilds_succeeded: 0,
             rebuilds_failed: 0,
             last_generation: generation,
@@ -202,7 +206,8 @@ fn run_worker(
             continue;
         }
 
-        let mut deadline = Instant::now() + config.debounce;
+        let started = Instant::now();
+        let mut deadline = batch_deadline(started, started, config.debounce);
         loop {
             if stop.load(Ordering::Acquire) {
                 break;
@@ -211,13 +216,14 @@ fn run_worker(
             if now >= deadline {
                 break;
             }
-            match event_rx.recv_timeout(deadline.saturating_duration_since(now)) {
+            let wait = deadline.saturating_duration_since(now).min(IDLE_POLL);
+            match event_rx.recv_timeout(wait) {
                 Ok(event) => {
                     if handle_event_result(event, &status) {
-                        deadline = Instant::now() + config.debounce;
+                        deadline = batch_deadline(started, Instant::now(), config.debounce);
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -266,10 +272,14 @@ fn build_watcher(
 fn handle_event_result(result: notify::Result<Event>, status: &Arc<Mutex<WatcherStatus>>) -> bool {
     match result {
         Ok(event) => {
+            let rebuild = event_requires_rebuild(&event);
             update_status(status, |current| {
+                if !rebuild && matches!(event.kind, EventKind::Modify(_)) {
+                    current.data_events_skipped = current.data_events_skipped.saturating_add(1);
+                }
                 current.events_seen = current.events_seen.saturating_add(1);
             });
-            event_requires_rebuild(&event)
+            rebuild
         }
         Err(error) => {
             record_error(status, error.to_string());
@@ -278,8 +288,18 @@ fn handle_event_result(result: notify::Result<Event>, status: &Arc<Mutex<Watcher
     }
 }
 
+fn batch_deadline(start: Instant, now: Instant, debounce: Duration) -> Instant {
+    (now + debounce.min(MAX_BATCH_AGE)).min(start + MAX_BATCH_AGE)
+}
+
 fn event_requires_rebuild(event: &Event) -> bool {
-    !matches!(event.kind, EventKind::Access(_))
+    // Metadata is queried on demand. Only skip unambiguous data changes;
+    // generic modifications can represent structural changes on some backends.
+    event.need_rescan()
+        || !matches!(
+            event.kind,
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_))
+        )
 }
 
 fn update_status(status: &Arc<Mutex<WatcherStatus>>, update: impl FnOnce(&mut WatcherStatus)) {
@@ -333,6 +353,28 @@ mod tests {
             thread::sleep(Duration::from_millis(25));
         }
         condition()
+    }
+
+    #[test]
+    fn data_edits_skip_scans_but_rescans_and_uncertain_changes_win() {
+        use notify::event::{DataChange, Flag, RenameMode};
+
+        let edit = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)));
+        assert!(!event_requires_rebuild(&edit));
+        assert!(event_requires_rebuild(&edit.set_flag(Flag::Rescan)));
+        for kind in [ModifyKind::Any, ModifyKind::Name(RenameMode::Both)] {
+            assert!(event_requires_rebuild(&Event::new(EventKind::Modify(kind))));
+        }
+    }
+
+    #[test]
+    fn a_continuous_burst_cannot_extend_the_first_deadline_forever() {
+        let start = Instant::now();
+        let end = start + MAX_BATCH_AGE;
+        let quiet = Duration::from_millis(200);
+        assert_eq!(batch_deadline(start, start, quiet), start + quiet);
+        assert_eq!(batch_deadline(start, end - IDLE_POLL, quiet), end);
+        assert_eq!(batch_deadline(start, start, Duration::MAX), end);
     }
 
     #[test]
