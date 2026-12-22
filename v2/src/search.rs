@@ -170,8 +170,29 @@ impl PartialOrd for RankedCandidate {
 }
 
 impl GenerationEngine {
+    // IDs only: no second permanent copy of the filename pool. The first
+    // prefix search in each generation pays for sorting, exact hits never do.
+    fn prefix_order(&self) -> &[u32] {
+        self.prefix_order.get_or_init(|| {
+            let index = self.active_index();
+            let mut ids: Vec<u32> = (0..index.entry_count() as u32).collect();
+            ids.sort_unstable_by(|&a, &b| folded_cmp(index.entry_name(a), index.entry_name(b)));
+            ids
+        })
+    }
+
     pub fn search(&self, query: &SearchQuery) -> SearchResponse {
         search_index(self, query)
+    }
+}
+
+fn folded_cmp(left: &str, right: &str) -> Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        left.bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
+    } else {
+        left.to_lowercase().cmp(&right.to_lowercase())
     }
 }
 
@@ -284,11 +305,13 @@ fn search_prefix(
     let mut ranked = BinaryHeap::with_capacity(limit.saturating_add(1));
     let mut matching = 0usize;
 
-    for raw_id in 0..index.entry_count() {
-        let file_id = raw_id as u32;
+    let order = engine.prefix_order();
+    let start =
+        order.partition_point(|&id| index.entry_name(id).to_lowercase().as_str() < term_folded);
+    for &file_id in &order[start..] {
         let name_folded = index.entry_name(file_id).to_lowercase();
         if !name_folded.starts_with(term_folded) {
-            continue;
+            break;
         }
         if !candidate_matches(
             index,
@@ -731,6 +754,51 @@ mod tests {
         assert_eq!(response.hits[0].match_kind, SearchMatchKind::Exact);
         assert!(response.hits[0].metadata.is_none());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prefix_range_matches_full_scan_and_is_invalidated_on_reload() {
+        let root = temp_root("prefix-order");
+        let names = ["Alpha", "alphabet", "ALP.rs", "z", "한글.rs", "한글.txt", "Été"];
+        for name in names {
+            fs::write(root.join(name), b"").unwrap();
+        }
+        let mut engine = engine_from_root(&root);
+        engine.search(&SearchQuery::exact("Alpha"));
+        assert!(engine.prefix_order.get().is_none());
+        for term in ["ALP", "한", "é", "zzz", "a", "z"] {
+            let query = SearchQuery::prefix(term);
+            let index = engine.active_index();
+            let expected: Vec<_> = (0..index.entry_count() as u32)
+                .filter(|&id| {
+                    let folded = index.entry_name(id).to_lowercase();
+                    folded.starts_with(&term.to_lowercase())
+                })
+                .collect();
+            let mut actual: Vec<_> = engine
+                .search(&query)
+                .hits
+                .iter()
+                .map(|hit| hit.reference.file_id)
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+        }
+
+        let mut query = SearchQuery::prefix("ALP");
+        query.limit = 1;
+        let result = engine.search(&query);
+        assert!(result.truncated);
+        assert_eq!(result.hits[0].name, "Alpha");
+        fs::rename(root.join("Alpha"), root.join("NewName")).unwrap();
+        engine
+            .replace_index(FileIndex::scan(&root).unwrap().0)
+            .unwrap();
+        assert!(engine.prefix_order.get().is_none());
+        let next = engine.search(&SearchQuery::prefix("new"));
+        assert_eq!(next.hits[0].name, "NewName");
+        assert_eq!(next.hits[0].reference.generation, engine.generation());
         fs::remove_dir_all(root).unwrap();
     }
 

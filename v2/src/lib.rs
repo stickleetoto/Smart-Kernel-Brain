@@ -17,6 +17,7 @@ use skb::{FileIndex, ResolvedFile, SearchEngine};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 pub const INITIAL_GENERATION: u64 = 1;
@@ -118,6 +119,7 @@ pub struct GenerationEngine {
     session: Uuid,
     generation: u64,
     engine: SearchEngine,
+    prefix_order: OnceLock<Vec<u32>>,
     state_path: PathBuf,
 }
 
@@ -126,6 +128,7 @@ impl GenerationEngine {
         Self {
             session: Uuid::new_v4(),
             generation: INITIAL_GENERATION,
+            prefix_order: OnceLock::new(),
             engine: SearchEngine::new(index, state, state_path.clone()),
             state_path,
         }
@@ -212,6 +215,7 @@ impl GenerationEngine {
         );
 
         self.engine = replacement;
+        self.prefix_order = OnceLock::new();
         self.generation = next_generation;
         Ok(self.generation)
     }
