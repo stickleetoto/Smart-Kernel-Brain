@@ -19,8 +19,8 @@ Scope is relative to the scanned root. No file contents are read.
 ## 2.1.0 — watcher and search performance
 
 - Data-only edits can skip a filename scan. Observe `data_events_skipped`
-  via `skb_status`. Metadata is fetched on demand. Create, rename, delete,
-  uncertain changes and rescan flags still trigger a full rebuild.
+  via `skb_status`. Metadata is fetched on demand. See the live update
+  rules below for edits, moves and full rebuilds.
 - A continuous burst can defer a batch for at most two seconds after its
   first relevant event. Queueing and scan time are additional.
 - The first prefix query per generation lazily sorts file IDs. Repeated
@@ -43,8 +43,8 @@ Scope is relative to the scanned root. No file contents are read.
 
 ```sh
 cargo fmt --manifest-path v2/Cargo.toml -- --check
-cargo clippy --manifest-path v2/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path v2/Cargo.toml
+cargo clippy --locked --manifest-path v2/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path v2/Cargo.toml
 ```
 
 The integration test runs two MCP processes with a temporary index and an
@@ -53,8 +53,8 @@ offline rename. See [BENCHMARKING.md](BENCHMARKING.md) for retrieval timings.
 ## 2.2.0 — live file deltas
 
 Scopes start at the indexed root. Omit scope to search the entire workspace.
-File event batches of up to 256 paths can update a bounded overlay. A change
-invalidates old references. The base prefix order is reused. Directory events,
+File event batches of up to 256 paths can update a bounded overlay. A membership
+change invalidates old references. The base prefix order is reused. Directory events,
 unknown deletions, rescan requests, errors and the 4,096-change limit cause a
 full scan. Inspect `watcher.incremental_batches` and `watcher.rebuilds_succeeded`
 in `skb_status`. The Rust `active_index()` accessor exposes the compact base.
@@ -130,12 +130,35 @@ directories are filtered. Git status also respects Git ignores. Project
 inventory uses the live SKB index, so it can include ignored source files.
 A recognized manifest name does not grant content access to that file.
 
-## 2.7.0 — bounded context for agents
+## 2.7.1–2.7.3 — audit fixes
+
+- A Windows generic modification or metadata event now checks membership.
+  Watch `unchanged_batches` for reconciled saves, `data_events_skipped` for
+  explicit data-only events and `rebuilds_succeeded` for full rescans.
+  An edit or atomic replacement of an existing regular path in one batch
+  keeps its generation. A create/delete split across batches can still
+  advance the generation. Full scans still run at startup and on event loss.
+- The v2 filename view and watcher skip components named `.git`, `target`,
+  `node_modules`, `dist`, `__pycache__` and `.venv` below the root. The
+  compact v1 index still contains those paths. Moving a file across this
+  boundary updates the visible side.
+- Read, grep, symbol and context requests enforce root and nested
+  `.gitignore` files even outside Git. Each request reloads local rules.
+  A linked, unreadable, invalid UTF-8 or oversized rule file (over 64 KiB)
+  blocks reads below it. Rules above the root, global Git settings and
+  `.git/info/exclude` are outside this policy. Common API key, password,
+  token, wallet seed and SSH key names are denied. Filenames and project
+  counts can still reveal the presence of excluded content.
+- Auto search keeps exact hits first. If prefix results leave room, terms
+  of three or more characters can also return literal substring hits.
+  A query for `config` can return both `config.toml` and `my_config.rs`.
+  Explicit Rust prefix searches still require a prefix.
+
+## 2.8.0 — bounded context for agents
 
 Enable `SKB_CONTENT_ROOT` only on a trusted project whose source may be shared
-with the connected client. The new tool can automatically read eligible files
-without a prior reference. As with `skb_read`, ignored source files can be
-read. Git ignore rules do not protect confidential contents.
+with the connected client. Context can automatically read eligible files
+without a prior reference. Review the source policy above before enabling it.
 
 Call `skb_context` with arguments such as
 
@@ -145,15 +168,22 @@ Call `skb_context` with arguments such as
 
 The query accepts 1–12 distinct words in up to 256 UTF-8 bytes. Selection
 uses case-insensitive lexical matching of paths, source lines and declaration
-names. Each request inspects at most 32 eligible files after ranking the
-live inventory. Set `prefer_changed` to true to boost Git changes (up to
+names. Each request probes up to 2,048 path-ranked candidates and reads
+up to 32 MiB of source data, including binary files rejected after reading.
+The 32 strongest text matches enter passage ranking. If any selected line
+matches the entire query, weaker word-only passages drop out. No source
+text is persisted. The additional reads can increase query latency. Set `prefer_changed` to true to boost Git changes (up to
 1,024 paths). It requires a supported Git checkout. This is a ranking hint.
 Unrelated changed files alone do not qualify for inclusion.
 
 Each returned passage contains a relative path, a reusable file reference,
 a 1-based anchor line, start/end lines and source text. Exact duplicate
-windows are suppressed. Inspect `truncated` and each passage's `clipped`
-flag. Candidate limits, skipped files and output limits can reduce coverage.
+windows are suppressed. Inspect `truncated` for output limits and `clipped`
+for shortened passages. Inspect `coverage.partial` separately for incomplete
+retrieval, including skipped files, changes cutoffs and candidate caps.
+`eligible` counts scoped paths before content checks, `checked` counts
+successfully inspected files, `skipped` counts failed probes and `bytes`
+counts source bytes read. An empty partial result can miss a match.
 A concurrent index swap returns `STALE_REFERENCE`. Retry with a fresh query.
 
 - `max_files` is 1–8, default 4. `context_lines` is 0–12 on each side.
