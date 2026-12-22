@@ -376,9 +376,9 @@ fn handle_event_result(
             if rebuild {
                 // A rename can cross the exclusion boundary. Keep the visible side.
                 if !event.need_rescan() && !event.paths.is_empty() {
-                    event.paths.retain(|path| {
-                        !path.strip_prefix(root).is_ok_and(crate::delta::excluded)
-                    });
+                    event
+                        .paths
+                        .retain(|path| !path.strip_prefix(root).is_ok_and(crate::delta::excluded));
                     if event.paths.is_empty() {
                         return false;
                     }
