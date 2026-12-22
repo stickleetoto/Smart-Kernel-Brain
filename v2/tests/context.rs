@@ -17,7 +17,7 @@ fn ranked_context_is_scoped_deduplicated_and_budgeted() {
     fs::write(root.join("src/secrets.rs"), "restore private").unwrap();
     fs::write(root.join("src/binary.rs"), "restore\0private").unwrap();
     fs::write(root.join("restore.rs"), "restore outside").unwrap();
-    let long = format!("복구 {}", "가\\\"".repeat(2000));
+    let long = format!("긴문장 {}", "가\\\"".repeat(2000));
     fs::write(root.join("src/long.txt"), long).unwrap();
     let engine = SharedGenerationEngine::from_parts(
         FileIndex::scan(&root).unwrap().0,
@@ -40,7 +40,7 @@ fn ranked_context_is_scoped_deduplicated_and_budgeted() {
     assert!(!result.to_string().contains("outside"));
     for max in [1024, 1200, 4096, 16384] {
         let frame = run(json!({
-            "scope":"src", "query":"복구", "max_bytes":max, "max_files":1
+            "scope":"src", "query":"긴문장", "max_bytes":max, "max_files":1
         }))
         .unwrap();
         assert!(serde_json::to_vec(&frame).unwrap().len() <= max);
@@ -48,6 +48,9 @@ fn ranked_context_is_scoped_deduplicated_and_budgeted() {
         let data: Value = serde_json::from_str(text).unwrap();
         assert_eq!(data, frame["structuredContent"]);
         assert_eq!(data["files"].as_array().unwrap().len(), 1);
+        assert_eq!(data["files"][0]["path"], "src/long.txt");
+        assert_eq!(data["files"][0]["clipped"], true);
+        assert_eq!(data["truncated"], true);
     }
     let no_hit = run(json!({"query":"nonexistenttoken"})).unwrap();
     assert_eq!(no_hit["structuredContent"]["files"], json!([]));

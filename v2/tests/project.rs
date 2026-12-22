@@ -81,7 +81,7 @@ fn git_status_distinguishes_both_columns_and_leaves_index_untouched() {
     }
     fs::write(root.join(".gitignore"), b"src/ignored.rs\n").unwrap();
     let before = fs::read(root.join(".git/index")).unwrap();
-    let (_, workspace) = open(&root);
+    let (engine, workspace) = open(&root);
     let args = serde_json::from_value(json!({"scope":"src"})).unwrap();
     let result = workspace.changes(args).unwrap();
     assert_eq!(result["count"], 3, "{result}");
@@ -94,6 +94,11 @@ fn git_status_distinguishes_both_columns_and_leaves_index_untouched() {
     assert!(!result.to_string().contains("private file body"));
     let args = serde_json::from_value(json!({"limit":1})).unwrap();
     assert_eq!(workspace.changes(args).unwrap()["truncated"], true);
+    let args = json!({"scope":"src", "query":"change", "prefer_changed":true});
+    let context = workspace
+        .context(&engine, serde_json::from_value(args).unwrap())
+        .unwrap();
+    assert_eq!(context["structuredContent"]["files"][0]["path"], "src/main.rs");
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
     drop(workspace);
     fs::remove_dir_all(root).unwrap();

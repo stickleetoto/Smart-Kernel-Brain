@@ -84,6 +84,11 @@ fn opt_in_mcp_search_symbol_read_and_grep_round_trip() {
             assert_eq!(response["result"]["isError"], false, "{response}");
             response["result"]["structuredContent"].clone()
         };
+        let project = call("skb_project", json!({}));
+        assert_eq!(project["files"], 1);
+        let context = call("skb_context", json!({"query":"greet","max_bytes":2048}));
+        assert_eq!(context["files"][0]["line"], 2);
+        assert_eq!(context["files"][0]["path"], "main.rs");
         let search = call("skb_search", json!({"query":"main.rs"}));
         let reference = &search["results"][0]["reference"];
         let result = call(
