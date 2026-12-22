@@ -2,6 +2,7 @@
 mod changes;
 mod context;
 pub use context::ContextRequest;
+mod policy;
 mod project;
 pub use project::ProjectRequest;
 mod symbols;
@@ -32,9 +33,7 @@ fn safe_components(relative: &Path) -> bool {
             || lower.contains(':')
             || lower.contains('\\')
             || lower.contains(char::REPLACEMENT_CHARACTER)
-            || ["secret", "credential", "password", "private_key", "id_rsa"]
-                .iter()
-                .any(|term| lower.contains(term))
+            || policy::sensitive(&lower)
         {
             return false;
         }
@@ -89,6 +88,15 @@ impl Workspace {
         engine: &SharedGenerationEngine,
         reference: FileRef,
     ) -> Result<(String, String), &'static str> {
+        self.load_with_rules(engine, reference, &mut policy::Rules::default())
+    }
+
+    fn load_with_rules(
+        &self,
+        engine: &SharedGenerationEngine,
+        reference: FileRef,
+        rules: &mut policy::Rules,
+    ) -> Result<(String, String), &'static str> {
         let resolved = engine.resolve(reference).map_err(|_| "STALE_REFERENCE")?;
         let path = Path::new(&resolved.path);
         let relative = path.strip_prefix(&self.root).map_err(|_| DENIED)?;
@@ -106,6 +114,7 @@ impl Workspace {
         if path.canonicalize().map_err(|_| DENIED)? != path {
             return Err(DENIED);
         }
+        rules.check(self, relative)?;
         let file = self.dir.open(relative).map_err(|_| DENIED)?.into_std();
         let meta = file.metadata().map_err(|_| DENIED)?;
         if !meta.is_file() || meta.len() > MAX_FILE {

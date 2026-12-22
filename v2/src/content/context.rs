@@ -284,8 +284,9 @@ impl Workspace {
         let selected = self.select(engine, &request, &terms)?;
         let mut limited = selected.limited;
         let mut passages = Vec::new();
+        let mut rules = super::policy::Rules::default();
         for file in selected.files {
-            match self.load(engine, file.reference) {
+            match self.load_with_rules(engine, file.reference, &mut rules) {
                 Ok((_, text)) => {
                     if let Some(found) = passage(file, &text, &terms, radius) {
                         passages.push(found);
