@@ -86,7 +86,9 @@ fn read_rules(ws: &Workspace, parent: &Path) -> Result<Option<Gitignore>, &'stat
         return Err(DENIED);
     }
     let mut builder = GitignoreBuilder::new("");
-    builder.case_insensitive(cfg!(windows)).map_err(|_| DENIED)?;
+    builder
+        .case_insensitive(cfg!(windows))
+        .map_err(|_| DENIED)?;
     for line in text.trim_start_matches('\u{feff}').lines() {
         builder.add_line(None, line).map_err(|_| DENIED)?;
     }
