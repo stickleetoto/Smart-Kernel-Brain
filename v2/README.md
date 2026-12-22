@@ -59,3 +59,12 @@ unknown deletions, rescan requests, errors and the 4,096-change limit cause a
 full scan. Inspect `watcher.incremental_batches` and `watcher.rebuilds_succeeded`
 in `skb_status`. The Rust `active_index()` accessor exposes the compact base.
 Use the v2 search/resolve APIs for the live view.
+
+## 2.3.0 — trigram candidates
+
+Fuzzy retrieval lazily builds a byte-trigram index with up to 24 million
+postings (96 MB of IDs plus capacity and bucket overhead). Larger workloads
+fall back to scanning. A selective posting list is searched first, including
+any added IDs. The scorer still checks every candidate. Early exit requires
+more than the requested limit of matches above the maximum typo-only score,
+so ranking, tie order and truncation stay consistent.
