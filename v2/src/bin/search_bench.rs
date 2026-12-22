@@ -21,9 +21,15 @@ fn main() {
     println!("index_build_ms={:.3}", millis(build_started.elapsed()));
 
     let prefix_query = SearchQuery::prefix(prefix_term(entries));
-    let (prefix_elapsed, prefix_hits) = run_rounds(&engine, &prefix_query, prefix_rounds);
+    let (first, first_hits) = run_rounds(&engine, &prefix_query, 1);
     println!(
-        "prefix_avg_us={:.3} prefix_hits={} prefix_query={:?}",
+        "prefix_first_us={:.3} prefix_first_hits={first_hits}",
+        micros(first)
+    );
+    let (prefix_elapsed, prefix_hits) = run_rounds(&engine, &prefix_query, prefix_rounds);
+    assert_eq!(first_hits, prefix_hits);
+    println!(
+        "prefix_warm_avg_us={:.3} prefix_hits={} prefix_query={:?}",
         micros(prefix_elapsed) / prefix_rounds as f64,
         prefix_hits,
         prefix_query.term
