@@ -1,3 +1,4 @@
+mod delta;
 pub mod live;
 pub mod planner;
 pub mod search;
@@ -119,6 +120,7 @@ pub struct GenerationEngine {
     session: Uuid,
     generation: u64,
     engine: SearchEngine,
+    delta: delta::Delta,
     prefix_order: OnceLock<Vec<u32>>,
     state_path: PathBuf,
 }
@@ -128,6 +130,7 @@ impl GenerationEngine {
         Self {
             session: Uuid::new_v4(),
             generation: INITIAL_GENERATION,
+            delta: delta::Delta::default(),
             prefix_order: OnceLock::new(),
             engine: SearchEngine::new(index, state, state_path.clone()),
             state_path,
@@ -150,17 +153,25 @@ impl GenerationEngine {
         self.generation
     }
 
+    /// Compact base only. Use search and resolve to include live changes.
     pub fn active_index(&self) -> &FileIndex {
         &self.engine.index
     }
 
     pub fn find_first_ref(&self, filename: &str) -> Option<LeanFileRefV2> {
-        self.engine
-            .find_first_ref(filename)
-            .map(|hit| LeanFileRefV2 {
-                reference: self.file_ref(hit.file_id),
-                hot_cache_hit: hit.hot_cache_hit,
-            })
+        if let Some(hit) = self.engine.find_first_ref(filename) {
+            if self.visible(hit.file_id) {
+                return Some(LeanFileRefV2 {
+                    reference: self.file_ref(hit.file_id),
+                    hot_cache_hit: hit.hot_cache_hit,
+                });
+            }
+        }
+        let id = self.exact_ids(filename).into_iter().next()?;
+        Some(LeanFileRefV2 {
+            reference: self.file_ref(id),
+            hot_cache_hit: false,
+        })
     }
 
     pub fn resolve(&self, reference: FileRef) -> Result<ResolvedFile, ResolveError> {
@@ -174,8 +185,7 @@ impl GenerationEngine {
             });
         }
 
-        self.engine
-            .resolve_file(reference.file_id)
+        self.resolve_visible(reference.file_id)
             .ok_or(ResolveError::MissingFile {
                 file_id: reference.file_id,
             })
@@ -215,6 +225,7 @@ impl GenerationEngine {
         );
 
         self.engine = replacement;
+        self.delta = delta::Delta::default();
         self.prefix_order = OnceLock::new();
         self.generation = next_generation;
         Ok(self.generation)

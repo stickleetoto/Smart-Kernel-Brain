@@ -133,6 +133,15 @@ impl SharedGenerationEngine {
         Ok(guard.resolve(reference)?)
     }
 
+    /// Apply a bounded batch of file changes. None means a full scan is required.
+    pub fn refresh_files(&self, paths: &[PathBuf]) -> Result<Option<u64>, LiveIndexError> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| LiveIndexError::LockPoisoned)?;
+        Ok(guard.apply_paths(paths)?)
+    }
+
     /// Atomically replace a fully built candidate. Readers can observe the old or
     /// the new generation, never a partially replaced SearchEngine.
     pub fn replace_index_atomic(&self, candidate: FileIndex) -> Result<u64, LiveIndexError> {

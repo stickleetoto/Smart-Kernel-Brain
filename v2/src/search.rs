@@ -1,5 +1,6 @@
 use crate::{FileRef, GenerationEngine};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use skb::FileIndex;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -255,13 +256,12 @@ fn search_exact(
     path_filter: Option<&str>,
     scope_filter: Option<&str>,
 ) -> SearchResponse {
-    let index = engine.active_index();
     let mut hits = Vec::with_capacity(limit.min(64));
     let mut truncated = false;
 
-    for file_id in index.exact_candidates(&query.term) {
+    for file_id in engine.exact_ids(&query.term) {
         if !candidate_matches(
-            index,
+            engine,
             file_id,
             extension_filters,
             path_filter,
@@ -308,13 +308,20 @@ fn search_prefix(
     let order = engine.prefix_order();
     let start =
         order.partition_point(|&id| index.entry_name(id).to_lowercase().as_str() < term_folded);
-    for &file_id in &order[start..] {
-        let name_folded = index.entry_name(file_id).to_lowercase();
+    let matches = order[start..]
+        .iter()
+        .copied()
+        .take_while(|&id| index.entry_name(id).to_lowercase().starts_with(term_folded));
+    for file_id in matches.chain(engine.added_ids()) {
+        if !engine.visible(file_id) {
+            continue;
+        }
+        let name_folded = engine.name(file_id).to_lowercase();
         if !name_folded.starts_with(term_folded) {
-            break;
+            continue;
         }
         if !candidate_matches(
-            index,
+            engine,
             file_id,
             extension_filters,
             path_filter,
@@ -351,7 +358,6 @@ fn search_fuzzy(
     metadata_filter: &MetadataFilter,
     include_metadata: bool,
 ) -> SearchResponse {
-    let index = engine.active_index();
     let query_normalized = normalize_fuzzy_text(term);
     if query_normalized.is_empty() {
         return SearchResponse {
@@ -365,16 +371,18 @@ fn search_fuzzy(
     let mut matching = 0usize;
 
     let prepared = FuzzyTerm::new(&query_normalized);
-    for raw_id in 0..index.entry_count() {
-        let file_id = raw_id as u32;
-        let Some((score, match_kind)) = fuzzy_score(&prepared, index.entry_name(file_id)) else {
+    for file_id in 0..engine.added_ids().end {
+        if !engine.visible(file_id) {
+            continue;
+        }
+        let Some((score, match_kind)) = fuzzy_score(&prepared, engine.name(file_id)) else {
             continue;
         };
         if score < FUZZY_MIN_SCORE {
             continue;
         }
         if !candidate_matches(
-            index,
+            engine,
             file_id,
             extension_filters,
             path_filter,
@@ -439,14 +447,14 @@ fn finalize_ranked(
 }
 
 fn candidate_matches(
-    index: &FileIndex,
+    engine: &GenerationEngine,
     file_id: u32,
     extensions: &[String],
     path_contains: Option<&str>,
     scope: Option<&str>,
     metadata_filter: &MetadataFilter,
 ) -> bool {
-    let name = index.entry_name(file_id);
+    let name = engine.name(file_id);
     if !extensions.is_empty() && !matches_extension(name, extensions) {
         return false;
     }
@@ -455,7 +463,7 @@ fn candidate_matches(
         return true;
     }
 
-    let path = index.entry_path(file_id);
+    let path = engine.path(file_id);
     let normalized_path = normalize_path_text(&path);
 
     if let Some(needle) = path_contains {
@@ -465,7 +473,7 @@ fn candidate_matches(
     }
 
     if let Some(scope) = scope {
-        let relative = relative_normalized_path(&index.root, &path);
+        let relative = relative_normalized_path(&engine.active_index().root, &path);
         if !path_is_in_scope(&relative, scope) {
             return false;
         }
@@ -490,8 +498,7 @@ fn materialize_hit(
     match_kind: SearchMatchKind,
     include_metadata: bool,
 ) -> SearchHitV2 {
-    let index = engine.active_index();
-    let path = index.entry_path(file_id);
+    let path = engine.path(file_id);
     let metadata = if include_metadata {
         read_file_metadata(&path)
     } else {
@@ -500,7 +507,7 @@ fn materialize_hit(
 
     SearchHitV2 {
         reference: engine.file_ref(file_id),
-        name: index.entry_name(file_id).to_owned(),
+        name: engine.name(file_id).to_owned(),
         path,
         score,
         match_kind,
