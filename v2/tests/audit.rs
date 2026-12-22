@@ -79,3 +79,31 @@ fn recall_at_eight_beyond_the_filename_shortlist() {
     drop(ws);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn rejected_binary_bytes_count_against_the_scan_limit() {
+    let root = std::env::temp_dir().join(format!("skb-budget-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let block = vec![0; 512 * 1024];
+    for id in 0..64 {
+        fs::write(root.join(format!("a{id:02}.rs")), &block).unwrap();
+    }
+    fs::write(root.join("z.rs"), "fn beyondlimit() {}").unwrap();
+    let engine = SharedGenerationEngine::from_parts(
+        FileIndex::scan(&root).unwrap().0,
+        UsageState::default(),
+        root.join("state.json"),
+    );
+    let ws = Workspace::open(&engine, &root).unwrap();
+    let request = serde_json::from_value(json!({"query":"beyondlimit"})).unwrap();
+    let result = ws.context(&engine, request).unwrap();
+    let data = &result["structuredContent"];
+    assert_eq!(data["files"], json!([]));
+    assert_eq!(data["coverage"]["eligible"], 65);
+    assert_eq!(data["coverage"]["bytes"], 32 * 1024 * 1024);
+    assert_eq!(data["coverage"]["skipped"], 64);
+    assert_eq!(data["coverage"]["partial"], true);
+    assert_eq!(data["truncated"], false);
+    drop(ws);
+    fs::remove_dir_all(root).unwrap();
+}
