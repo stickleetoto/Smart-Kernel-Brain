@@ -18,3 +18,5 @@ tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"
 tree-sitter-c = "0.24"
 tree-sitter-javascript = "0.25"
+git2 = { version = "0.20", default-features = false }
+dunce = "1"
