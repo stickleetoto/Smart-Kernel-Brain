@@ -32,6 +32,7 @@ pub struct WatcherStatus {
     pub events_seen: u64,
     pub batches_seen: u64,
     pub data_events_skipped: u64,
+    pub incremental_batches: u64,
     pub rebuilds_succeeded: u64,
     pub rebuilds_failed: u64,
     pub last_generation: u64,
@@ -92,6 +93,7 @@ impl LiveWatcher {
             events_seen: 0,
             batches_seen: 0,
             data_events_skipped: 0,
+            incremental_batches: 0,
             rebuilds_succeeded: 0,
             rebuilds_failed: 0,
             last_generation: generation,
@@ -202,7 +204,8 @@ fn run_worker(
             }
         };
 
-        if !handle_event_result(first, &status) {
+        let mut paths = Some(Vec::new());
+        if !handle_event_result(first, &status, &mut paths) {
             continue;
         }
 
@@ -219,7 +222,7 @@ fn run_worker(
             let wait = deadline.saturating_duration_since(now).min(IDLE_POLL);
             match event_rx.recv_timeout(wait) {
                 Ok(event) => {
-                    if handle_event_result(event, &status) {
+                    if handle_event_result(event, &status, &mut paths) {
                         deadline = batch_deadline(started, Instant::now(), config.debounce);
                     }
                 }
@@ -236,10 +239,19 @@ fn run_worker(
             current.batches_seen = current.batches_seen.saturating_add(1);
         });
 
-        match engine.rebuild_from_disk() {
-            Ok(report) => update_status(&status, |current| {
-                current.rebuilds_succeeded = current.rebuilds_succeeded.saturating_add(1);
-                current.last_generation = report.generation;
+        let incremental = paths.as_deref().map_or(Ok(None), |p| engine.refresh_files(p));
+        let result = incremental.and_then(|generation| match generation {
+            Some(value) => Ok((value, true)),
+            None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
+        });
+        match result {
+            Ok((generation, partial)) => update_status(&status, |current| {
+                if partial {
+                    current.incremental_batches += 1;
+                } else {
+                    current.rebuilds_succeeded += 1;
+                }
+                current.last_generation = generation;
                 current.last_error = None;
             }),
             Err(LiveIndexError::Reload(ReloadError::GenerationChangedDuringBuild { .. })) => {
@@ -269,7 +281,11 @@ fn build_watcher(
     })?)
 }
 
-fn handle_event_result(result: notify::Result<Event>, status: &Arc<Mutex<WatcherStatus>>) -> bool {
+fn handle_event_result(
+    result: notify::Result<Event>,
+    status: &Arc<Mutex<WatcherStatus>>,
+    paths: &mut Option<Vec<PathBuf>>,
+) -> bool {
     match result {
         Ok(event) => {
             let rebuild = event_requires_rebuild(&event);
@@ -279,11 +295,32 @@ fn handle_event_result(result: notify::Result<Event>, status: &Arc<Mutex<Watcher
                 }
                 current.events_seen = current.events_seen.saturating_add(1);
             });
+            if rebuild {
+                use notify::event::{CreateKind, RemoveKind};
+                if let Some(batch) = paths {
+                    let structural = matches!(
+                        event.kind,
+                        EventKind::Create(CreateKind::File | CreateKind::Any)
+                            | EventKind::Remove(RemoveKind::File | RemoveKind::Any)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                    );
+                    if !structural
+                        || event.need_rescan()
+                        || event.paths.is_empty()
+                        || batch.len() + event.paths.len() > 256
+                    {
+                        *paths = None;
+                    } else {
+                        batch.extend(event.paths);
+                    }
+                }
+            }
             rebuild
         }
         Err(error) => {
             record_error(status, error.to_string());
-            false
+            *paths = None;
+            true
         }
     }
 }
@@ -430,9 +467,10 @@ mod tests {
             shared.find_first_ref("gamma.txt").unwrap().is_none()
         }));
 
-        let status = watcher.status().unwrap();
-        assert!(status.events_seen >= 3);
-        assert!(status.rebuilds_succeeded >= 3);
+        assert!(wait_until(Duration::from_secs(2), || {
+            let status = watcher.status().unwrap();
+            status.events_seen >= 3 && status.rebuilds_succeeded + status.incremental_batches >= 3
+        }));
         watcher.stop().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
