@@ -1,5 +1,7 @@
 //! Explicitly enabled, read-only source access. No client-supplied paths.
 mod changes;
+mod context;
+pub use context::ContextRequest;
 mod project;
 pub use project::ProjectRequest;
 mod symbols;
