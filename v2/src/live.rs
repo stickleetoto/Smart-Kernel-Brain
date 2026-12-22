@@ -232,6 +232,44 @@ mod tests {
     }
 
     #[test]
+    fn deltas_update_all_modes_and_fall_back_without_partial_publication() {
+        let root = temp_root("delta").canonicalize().unwrap();
+        let old = root.join("alpha.rs");
+        let new = root.join("beta.rs");
+        fs::write(&old, b"").unwrap();
+        let shared = shared_from_root(&root);
+        let stale = shared.find_first_ref("alpha.rs").unwrap().unwrap().reference;
+        shared.search(&SearchQuery::prefix("al")).unwrap();
+        fs::rename(&old, &new).unwrap();
+        let batch = [old, new.clone(), new.clone()];
+        let updated = shared.refresh_files(&batch).unwrap().unwrap();
+        assert_eq!(updated, INITIAL_GENERATION + 1);
+        assert!(shared.resolve(stale).is_err());
+        assert!(shared.find_first_ref("alpha.rs").unwrap().is_none());
+        for query in [
+            SearchQuery::exact("BETA.rs"),
+            SearchQuery::prefix("be"),
+            SearchQuery::fuzzy("beta"),
+        ] {
+            let result = shared.search(&query).unwrap();
+            assert_eq!(result.hits.len(), 1);
+            let resolved = shared.resolve(result.hits[0].reference).unwrap();
+            assert_eq!(resolved.name, "beta.rs");
+        }
+        let extra = root.join("extra.rs");
+        fs::write(&extra, b"").unwrap();
+        assert_eq!(shared.refresh_files(&[extra, root.clone()]).unwrap(), None);
+        assert_eq!(shared.generation().unwrap(), updated);
+        assert!(shared.find_first_ref("extra.rs").unwrap().is_none());
+        fs::remove_file(&new).unwrap();
+        shared.refresh_files(&[new]).unwrap().unwrap();
+        assert!(shared.find_first_ref("beta.rs").unwrap().is_none());
+        shared.rebuild_from_disk().unwrap();
+        assert!(shared.find_first_ref("extra.rs").unwrap().is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn disk_rebuild_sees_new_files_and_stales_old_references() {
         let root = temp_root("disk-rebuild");
         fs::write(root.join("alpha.txt"), b"alpha").unwrap();
