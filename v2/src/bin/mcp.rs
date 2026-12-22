@@ -173,6 +173,19 @@ fn tool_list(enabled: bool) -> Value {
                 }
             }
         }));
+        tools.push(json!({
+            "name":"skb_symbol",
+            "description":"Find declarations in one Rust, Python, C or JavaScript source by search reference. Line numbers are 1-based.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["reference"],
+                "properties":{
+                    "reference":reference,
+                    "query":{"type":"string","maxLength":256},
+                    "kind":{"type":"string","enum":["function","class","type","variable"]},
+                    "limit":{"type":"integer","minimum":1,"maximum":100}
+                }
+            }
+        }));
     }
     list
 }
@@ -211,12 +224,15 @@ fn tool_call(
                 "results": response.hits
             }))
         }
-        "skb_read" | "skb_grep" => {
+        "skb_read" | "skb_grep" | "skb_symbol" => {
             let workspace = workspace.ok_or((-32602, "CONTENT_DISABLED".to_string()))?;
             let invalid = |_: serde_json::Error| (-32602, "invalid tool arguments".to_owned());
             let result = match name {
                 "skb_read" => {
                     workspace.read(engine, serde_json::from_value(args).map_err(invalid)?)
+                }
+                "skb_symbol" => {
+                    workspace.symbols(engine, serde_json::from_value(args).map_err(invalid)?)
                 }
                 _ => workspace.grep(engine, serde_json::from_value(args).map_err(invalid)?),
             };
@@ -406,7 +422,7 @@ mod tests {
     #[test]
     fn content_is_not_advertised_by_default() {
         assert_eq!(tool_list(false)["tools"].as_array().unwrap().len(), 2);
-        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 5);
     }
 
     #[test]
