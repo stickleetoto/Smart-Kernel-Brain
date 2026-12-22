@@ -2,6 +2,7 @@
 use crate::{FileRef, SharedGenerationEngine};
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
+use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -94,6 +95,48 @@ impl Workspace {
             return Err("STALE_REFERENCE");
         }
         Ok((resolved.name, text))
+    }
+}
+
+const MAX_OUTPUT: usize = 32 * 1024;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequest {
+    pub reference: FileRef,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub max_bytes: Option<usize>,
+}
+
+impl Workspace {
+    pub fn read(
+        &self,
+        engine: &SharedGenerationEngine,
+        request: ReadRequest,
+    ) -> Result<Value, &'static str> {
+        let start = request.start_line;
+        let end = request.end_line;
+        let budget = request.max_bytes.unwrap_or(MAX_OUTPUT);
+        if start == 0 || end < start || end - start >= 400 || !(1..=MAX_OUTPUT).contains(&budget) {
+            return Err("INVALID_RANGE");
+        }
+        let (_, text) = self.load(engine, request.reference)?;
+        let mut fragment = String::new();
+        let mut truncated = false;
+        for line in text.split_inclusive('\n').skip(start - 1).take(end - start + 1) {
+            let left = budget - fragment.len();
+            if line.len() > left {
+                fragment.push_str(&line[..line.floor_char_boundary(left)]);
+                truncated = true;
+                break;
+            }
+            fragment.push_str(line);
+        }
+        Ok(json!({
+            "reference": request.reference, "start_line": start, "bytes": fragment.len(),
+            "lines": fragment.lines().count(), "text": fragment, "truncated": truncated
+        }))
     }
 }
 
