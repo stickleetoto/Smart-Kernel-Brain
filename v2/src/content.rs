@@ -140,6 +140,59 @@ impl Workspace {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrepRequest {
+    pub references: Vec<FileRef>,
+    pub query: String,
+    pub context: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+impl Workspace {
+    pub fn grep(
+        &self,
+        engine: &SharedGenerationEngine,
+        request: GrepRequest,
+    ) -> Result<Value, &'static str> {
+        let context = request.context.unwrap_or(0);
+        let limit = request.limit.unwrap_or(20);
+        if !(1..=8).contains(&request.references.len())
+            || !(1..=256).contains(&request.query.len())
+            || request.query.contains(['\r', '\n'])
+            || context > 3
+            || !(1..=100).contains(&limit)
+        {
+            return Err("INVALID_GREP");
+        }
+        let mut matches = Vec::new();
+        let mut remaining = MAX_OUTPUT;
+        let mut truncated = false;
+        'files: for reference in request.references {
+            let (_, text) = self.load(engine, reference)?;
+            let lines: Vec<_> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                if !line.contains(&request.query) {
+                    continue;
+                }
+                let start = i.saturating_sub(context);
+                let end = (i + context + 1).min(lines.len());
+                let snippet = lines[start..end].join("\n");
+                if matches.len() == limit || snippet.len() > remaining {
+                    truncated = true;
+                    break 'files;
+                }
+                remaining -= snippet.len();
+                matches.push(json!({
+                    "reference": reference, "line": i + 1, "start_line": start + 1,
+                    "end_line": end, "text": snippet
+                }));
+            }
+        }
+        Ok(json!({"matches": matches, "truncated": truncated, "count": matches.len()}))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
