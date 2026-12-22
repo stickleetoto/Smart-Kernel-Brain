@@ -129,3 +129,38 @@ and a `limit` of 1–100 per list. Hidden and sensitive names and common build
 directories are filtered. Git status also respects Git ignores. Project
 inventory uses the live SKB index, so it can include ignored source files.
 A recognized manifest name does not grant content access to that file.
+
+## 2.7.0 — bounded context for agents
+
+Enable `SKB_CONTENT_ROOT` only on a trusted project whose source may be shared
+with the connected client. The new tool can automatically read eligible files
+without a prior reference. As with `skb_read`, ignored source files can be
+read. Git ignore rules do not protect confidential contents.
+
+Call `skb_context` with arguments such as
+
+```json
+{"query":"restore config","scope":"src","max_files":4,"max_bytes":16384,"context_lines":3}
+```
+
+The query accepts 1–12 distinct words in up to 256 UTF-8 bytes. Selection
+uses case-insensitive lexical matching of paths, source lines and declaration
+names. Each request inspects at most 32 eligible files after ranking the
+live inventory. Set `prefer_changed` to true to boost Git changes (up to
+1,024 paths). It requires a supported Git checkout. This is a ranking hint.
+Unrelated changed files alone do not qualify for inclusion.
+
+Each returned passage contains a relative path, a reusable file reference,
+a 1-based anchor line, start/end lines and source text. Exact duplicate
+windows are suppressed. Inspect `truncated` and each passage's `clipped`
+flag. Candidate limits, skipped files and output limits can reduce coverage.
+A concurrent index swap returns `STALE_REFERENCE`. Retry with a fresh query.
+
+- `max_files` is 1–8, default 4. `context_lines` is 0–12 on each side.
+- `max_bytes` is 1,024–65,536 bytes, default 16,384. It counts the compact
+  UTF-8 JSON of the entire successful MCP result including escaped text,
+  structured content and metadata. The JSON-RPC envelope is excluded.
+  This is a byte limit. Token counts vary by client and model.
+- Lines longer than 4 KiB can be clipped. Use the reference with `skb_read`
+  to inspect a wider range. Lexical results may miss files outside the
+  shortlist. Use a narrower scope or a more specific filename to refine it.
