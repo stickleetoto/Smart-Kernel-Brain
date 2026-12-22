@@ -20,8 +20,7 @@ fn source_windows_grep_and_policy_share_the_same_guard() {
         UsageState::default(),
         root.join("state.json"),
     );
-    assert!(Workspace::open(&engine, root.parent().unwrap())
-            .is_err());
+    assert!(Workspace::open(&engine, root.parent().unwrap()).is_err());
     let workspace = Workspace::open(&engine, &root).unwrap();
     let lookup = |name| engine.find_first_ref(name).unwrap().unwrap().reference;
     let reference = lookup("demo.rs");
@@ -94,7 +93,11 @@ fn ignored_and_sensitive_files_stay_out_of_all_source_tools() {
     };
     let old = lookup("internal.rs");
     assert!(read(old).is_ok());
-    fs::write(root.join(".gitignore"), "/src/i*.rs\nprivate/\ntokenizer.rs\n").unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        "/src/i*.rs\nprivate/\ntokenizer.rs\n",
+    )
+    .unwrap();
     fs::write(root.join("src/.gitignore"), "!tokenizer.rs\n/local.rs\n").unwrap();
     fs::write(root.join("private/.gitignore"), "!hidden.rs\n").unwrap();
     assert_eq!(read(old).unwrap_err(), "CONTENT_DENIED");
