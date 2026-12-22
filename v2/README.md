@@ -49,3 +49,13 @@ cargo test --manifest-path v2/Cargo.toml
 
 The integration test runs two MCP processes with a temporary index and an
 offline rename. See [BENCHMARKING.md](BENCHMARKING.md) for retrieval timings.
+
+## 2.2.0 — live file deltas
+
+Scopes start at the indexed root. Omit scope to search the entire workspace.
+File event batches of up to 256 paths can update a bounded overlay. A change
+invalidates old references. The base prefix order is reused. Directory events,
+unknown deletions, rescan requests, errors and the 4,096-change limit cause a
+full scan. Inspect `watcher.incremental_batches` and `watcher.rebuilds_succeeded`
+in `skb_status`. The Rust `active_index()` accessor exposes the compact base.
+Use the v2 search/resolve APIs for the live view.
