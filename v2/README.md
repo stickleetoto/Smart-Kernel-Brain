@@ -113,3 +113,19 @@ This is syntactic lookup. Complex destructuring, macro expansion and type
 resolution are out of scope. Check `parse_errors` on incomplete source and
 `truncated` for result limits. No persistent content index is created.
 Building the grammars requires a C compiler in addition to Rust.
+
+## 2.6.0 — project inventory and Git status
+
+With `SKB_CONTENT_ROOT` enabled, `skb_project` reports indexed source and
+manifest counts, immediate directories, extensions and package markers.
+It works without Git. `skb_changes` reports current staged and working-tree
+states, conflicts and untracked files. It returns relative names without file
+bodies. Renames appear as separate deletion and addition records. Only an
+ordinary Git checkout rooted at the selected directory is supported. There
+is no parent discovery, remote access or shell invocation.
+
+Both accept an optional case-sensitive root-relative directory `scope`
+and a `limit` of 1–100 per list. Hidden and sensitive names and common build
+directories are filtered. Git status also respects Git ignores. Project
+inventory uses the live SKB index, so it can include ignored source files.
+A recognized manifest name does not grant content access to that file.
