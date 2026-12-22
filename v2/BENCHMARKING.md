@@ -70,3 +70,22 @@ names. Measure real workspaces before projecting these timings to a client.
 ## Metadata queries
 
 Metadata filters are deliberately opt-in. A query that does not request metadata filtering or metadata projection should perform no filesystem `metadata()` calls. Benchmark metadata-filtered queries separately on a real filesystem because synthetic entries do not correspond to real files.
+
+## 2.2.0 vs 2.3.0 trigram experiment
+
+The runner now also queries the prefix term in forced fuzzy mode. The term
+has many literal normalized hits, unlike the existing sparse fuzzy workload.
+The same isolated Linux release harness described above used one process per
+version and size, 10 prefix and 3 fuzzy rounds, with 32 returned hits.
+
+| Entries | Version | First selective (ms) | Warm selective (ms) | Sparse (ms) |
+|---:|---|---:|---:|---:|
+| 100,000 | 2.2 | 80.43 | 99.99 | 102.76 |
+| 100,000 | 2.3 | 46.74 | 1.46 | 120.54 |
+| 1,000,000 | 2.2 | 1036.93 | 995.45 | 905.17 |
+| 1,000,000 | 2.3 | 404.24 | 3.21 | 764.44 |
+
+These single-run timings are indicative. The first eligible fuzzy query
+includes posting construction. Sparse or typo-only queries still need a
+complete scan and can regress. The automatic planner can satisfy the same
+prefix through a cheaper stage. These numbers describe forced fuzzy mode.
