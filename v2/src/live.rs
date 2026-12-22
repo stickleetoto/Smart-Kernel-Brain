@@ -133,6 +133,37 @@ impl SharedGenerationEngine {
         Ok(guard.resolve(reference)?)
     }
 
+    // Copy paths in small batches so a large inventory does not hold the
+    // reader lock across analysis or I/O. Never mix two index generations.
+    pub(crate) fn visit_paths(
+        &self,
+        mut visit: impl FnMut(crate::FileRef, &str),
+    ) -> Result<u64, &'static str> {
+        let generation = self.generation().map_err(|_| "INDEX_UNAVAILABLE")?;
+        let mut start = 0;
+        loop {
+            let guard = self.inner.read().map_err(|_| "INDEX_UNAVAILABLE")?;
+            if guard.generation() != generation {
+                return Err("STALE_REFERENCE");
+            }
+            let count = guard.added_ids().end;
+            if start >= count {
+                break;
+            }
+            let end = count.min(start.saturating_add(512));
+            let paths: Vec<_> = (start..end)
+                .filter(|&id| guard.visible(id))
+                .map(|id| (guard.file_ref(id), guard.path(id)))
+                .collect();
+            drop(guard);
+            for (reference, path) in paths {
+                visit(reference, &path);
+            }
+            start = end;
+        }
+        Ok(generation)
+    }
+
     /// Apply a bounded batch of file changes. None means a full scan is required.
     pub fn refresh_files(&self, paths: &[PathBuf]) -> Result<Option<u64>, LiveIndexError> {
         let mut guard = self
@@ -378,5 +409,25 @@ mod tests {
 
         handle.join().unwrap();
         assert_eq!(shared.generation().unwrap(), INITIAL_GENERATION + 4);
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn path_visitor_allows_writes_and_rejects_mixed_generations() {
+        let shared = SharedGenerationEngine::from_parts(
+            FileIndex::synthetic(600),
+            UsageState::default(),
+            PathBuf::new(),
+        );
+        let result = shared.visit_paths(|reference, _| {
+            if reference.file_id == 0 {
+                shared.replace_index_atomic(FileIndex::synthetic(8)).unwrap();
+            }
+        });
+        assert_eq!(result, Err("STALE_REFERENCE"));
     }
 }

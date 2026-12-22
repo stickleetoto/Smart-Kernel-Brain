@@ -17,7 +17,7 @@ pub struct Workspace {
     dir: Dir,
 }
 
-fn allowed(relative: &Path) -> bool {
+fn safe_components(relative: &Path) -> bool {
     for part in relative.components() {
         let Component::Normal(name) = part else {
             return false;
@@ -33,6 +33,13 @@ fn allowed(relative: &Path) -> bool {
         {
             return false;
         }
+    }
+    true
+}
+
+fn allowed(relative: &Path) -> bool {
+    if !safe_components(relative) {
+        return false;
     }
     let ext = relative.extension().and_then(|v| v.to_str()).unwrap_or("");
     matches!(
