@@ -158,6 +158,20 @@ fn tool_list(enabled: bool) -> Value {
                 }
             }));
         }
+        tools.push(json!({
+            "name":"skb_context",
+            "description":"Rank source passages by query, declaration and optional Git signal. Returns relative paths and 1-based lines. The byte cap includes both MCP representations.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["query"],
+                "properties":{
+                    "query":{"type":"string","minLength":1,"maxLength":256},
+                    "scope":{"type":"string","minLength":1,"maxLength":1024},
+                    "max_files":{"type":"integer","minimum":1,"maximum":8,"default":4},
+                    "max_bytes":{"type":"integer","minimum":1024,"maximum":65536,"default":16384},
+                    "context_lines":{"type":"integer","minimum":0,"maximum":12,"default":3},
+                    "prefer_changed":{"type":"boolean","default":false}
+                }
+            }
+        }));
         let reference = json!({
             "type":"object", "required":["session","generation","file_id"],
             "properties":{
@@ -244,10 +258,13 @@ fn tool_call(
                 "results": response.hits
             }))
         }
-        "skb_read" | "skb_grep" | "skb_symbol" | "skb_project" | "skb_changes" => {
+        "skb_read" | "skb_grep" | "skb_symbol" | "skb_project" | "skb_changes" | "skb_context" => {
             let workspace = workspace.ok_or((-32602, "CONTENT_DISABLED".to_string()))?;
             let invalid = |_: serde_json::Error| (-32602, "invalid tool arguments".to_owned());
             let result = match name {
+                "skb_context" => {
+                    workspace.context(engine, serde_json::from_value(args).map_err(invalid)?)
+                }
                 "skb_project" => {
                     workspace.project(engine, serde_json::from_value(args).map_err(invalid)?)
                 }
@@ -261,6 +278,7 @@ fn tool_call(
                 _ => workspace.grep(engine, serde_json::from_value(args).map_err(invalid)?),
             };
             match result {
+                Ok(frame) if name == "skb_context" => Ok(frame),
                 Ok(data) => tool_json(data),
                 Err(reason) => Ok(json!({
                     "content":[{"type":"text","text":reason}], "isError":true
@@ -446,7 +464,7 @@ mod tests {
     #[test]
     fn content_is_not_advertised_by_default() {
         assert_eq!(tool_list(false)["tools"].as_array().unwrap().len(), 2);
-        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 8);
     }
 
     #[test]
