@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use skb::state::UsageState;
 use skb::{FileIndex, SkbPaths};
+use skb_v2::content::Workspace;
 use skb_v2::{
     AutoSearchRequest, LiveWatcher, MetadataFilter, SharedGenerationEngine, WatcherConfig,
 };
@@ -27,6 +28,10 @@ fn run() -> io::Result<()> {
     })?;
     let state = UsageState::load(&paths.state)?;
     let engine = SharedGenerationEngine::from_parts(index, state, paths.state.clone());
+    let workspace = std::env::var_os("SKB_CONTENT_ROOT")
+        .map(|root| Workspace::open(&engine, std::path::Path::new(&root)))
+        .transpose()
+        .map_err(io::Error::other)?;
     let watcher = LiveWatcher::start(engine.clone(), WatcherConfig::default())
         .map_err(|error| io::Error::other(format!("cannot start SKB v2 live watcher: {error}")))?;
 
@@ -61,8 +66,8 @@ fn run() -> io::Result<()> {
         let result = match method {
             "initialize" => initialize_result(&message),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(tool_list()),
-            "tools/call" => tool_call(&engine, &watcher, &message),
+            "tools/list" => Ok(tool_list(workspace.is_some())),
+            "tools/call" => tool_call(&engine, &watcher, workspace.as_ref(), &message),
             _ => Err((-32601, format!("method not found: {method}"))),
         };
 
@@ -97,8 +102,8 @@ fn initialize_result(message: &Value) -> Result<Value, (i64, String)> {
     }))
 }
 
-fn tool_list() -> Value {
-    json!({"tools":[
+fn tool_list(enabled: bool) -> Value {
+    let mut list = json!({"tools":[
         {
             "name":"skb_search",
             "description":"AI-oriented local file retrieval. Automatically chooses exact, prefix, or fuzzy filename search, supports project/path/extension/metadata filters, and returns generation-safe ranked results. Does not read file contents.",
@@ -130,12 +135,52 @@ fn tool_list() -> Value {
             "description":"Return SKB v2 live-index generation, active root, and filesystem watcher health.",
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
         }
-    ]})
+    ]});
+    if enabled {
+        let tools = list["tools"].as_array_mut().unwrap();
+        let reference = json!({
+            "type":"object", "required":["session","generation","file_id"],
+            "properties":{
+                "session":{"type":"string","format":"uuid"},
+                "generation":{"type":"integer","minimum":1},
+                "file_id":{"type":"integer","minimum":0}
+            },
+            "additionalProperties":false
+        });
+        tools.push(json!({
+            "name":"skb_read",
+            "description":"Read 1–400 inclusive lines of an allowed UTF-8 source file by search reference.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["reference","start_line","end_line"],
+                "properties":{
+                    "reference":reference,
+                    "start_line":{"type":"integer","minimum":1},
+                    "end_line":{"type":"integer","minimum":1},
+                    "max_bytes":{"type":"integer","minimum":1,"maximum":32768}
+                }
+            }
+        }));
+        tools.push(json!({
+            "name":"skb_grep",
+            "description":"Search literal text in up to eight allowed source files. Results use 1-based lines.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["references","query"],
+                "properties":{
+                    "references":{"type":"array","items":reference,"minItems":1,"maxItems":8},
+                    "query":{"type":"string","minLength":1,"maxLength":256},
+                    "context":{"type":"integer","minimum":0,"maximum":3},
+                    "limit":{"type":"integer","minimum":1,"maximum":100}
+                }
+            }
+        }));
+    }
+    list
 }
 
 fn tool_call(
     engine: &SharedGenerationEngine,
     watcher: &LiveWatcher,
+    workspace: Option<&Workspace>,
     message: &Value,
 ) -> Result<Value, (i64, String)> {
     let name = message
@@ -166,6 +211,20 @@ fn tool_call(
                 "results": response.hits
             }))
         }
+        "skb_read" | "skb_grep" => {
+            let workspace = workspace.ok_or((-32602, "CONTENT_DISABLED".to_string()))?;
+            let invalid = |_: serde_json::Error| (-32602, "invalid tool arguments".to_owned());
+            let result = match name {
+                "skb_read" => workspace.read(engine, serde_json::from_value(args).map_err(invalid)?),
+                _ => workspace.grep(engine, serde_json::from_value(args).map_err(invalid)?),
+            };
+            match result {
+                Ok(data) => tool_json(data),
+                Err(reason) => Ok(json!({
+                    "content":[{"type":"text","text":reason}], "isError":true
+                })),
+            }
+        }
         "skb_status" => {
             let generation = engine
                 .generation()
@@ -191,7 +250,7 @@ fn tool_call(
                     "last_error": status.last_error
                 },
                 "content_indexing": false,
-                "content_reading": false
+                "content_reading": workspace.is_some()
             }))
         }
         other => Err((-32602, format!("unknown tool: {other}"))),
@@ -332,7 +391,7 @@ mod tests {
 
     #[test]
     fn tool_list_exposes_high_level_search_and_status() {
-        let list = tool_list();
+        let list = tool_list(false);
         let tools = list["tools"].as_array().unwrap();
         assert!(tools
             .iter()
@@ -340,6 +399,12 @@ mod tests {
         assert!(tools
             .iter()
             .any(|tool| tool["name"].as_str() == Some("skb_status")));
+    }
+
+    #[test]
+    fn content_is_not_advertised_by_default() {
+        assert_eq!(tool_list(false)["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 4);
     }
 
     #[test]
