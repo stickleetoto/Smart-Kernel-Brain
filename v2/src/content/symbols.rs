@@ -135,3 +135,57 @@ impl Workspace {
         extract(&name, &text, &request)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> SymbolRequest {
+        SymbolRequest {
+            reference: FileRef {
+                session: uuid::Uuid::new_v4(),
+                generation: 1,
+                file_id: 0,
+            },
+            kind: None,
+            query: None,
+            limit: None,
+        }
+    }
+
+    #[test]
+    fn declarations_are_language_aware_and_ignore_comments() {
+        let cases = [
+            ("a.rs", "// fn fake() {}\nfn run(){ let value = 1; }"),
+            ("a.py", "# def fake(): pass\ndef run():\n    value = 1"),
+            ("a.js", "// function fake() {}\nconst run = () => { const value = 1; };"),
+            ("a.c", "/* int fake(){} */\nint run(void){ int value = 1; return value; }"),
+        ];
+        for (file, source) in cases {
+            let result = extract(file, source, &request()).unwrap();
+            assert_eq!(result["count"], 2, "{file}: {result}");
+            assert_eq!(result["symbols"][0]["name"], "run");
+            assert_eq!(result["symbols"][0]["kind"], "function");
+            assert_eq!(result["symbols"][0]["start_line"], 2);
+            assert_eq!(result["symbols"][1]["name"], "value");
+            assert_eq!(result["symbols"][1]["kind"], "variable");
+        }
+    }
+
+    #[test]
+    fn class_filters_limit_and_syntax_errors_are_explicit() {
+        let mut req = request();
+        req.query = Some("WID".into());
+        req.kind = Some("class".into());
+        req.limit = Some(1);
+        let src = "class Widget:\n    pass\nclass Wide:\n    pass\n";
+        let result = extract("a.py", src, &req).unwrap();
+        assert_eq!(result["symbols"][0]["name"], "Widget");
+        assert_eq!(result["symbols"][0]["end_line"], 2);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["parse_errors"], false);
+        let broken = extract("a.rs", "fn unfinished(", &req).unwrap();
+        assert_eq!(broken["parse_errors"], true);
+        assert!(extract("a.txt", src, &req).is_err());
+    }
+}
