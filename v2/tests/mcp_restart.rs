@@ -9,6 +9,7 @@ use uuid::Uuid;
 fn first_search(home: &Path, query: &str) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp"))
         .env("SKB_HOME", home)
+        .env_remove("SKB_CONTENT_ROOT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -44,5 +45,60 @@ fn mcp_restart_reconciles_a_stale_v1_snapshot_without_overwriting_it() {
     assert_eq!(before["file_id"], after["file_id"]);
     assert_ne!(before["session"], after["session"]);
     assert_eq!(fs::read(snapshot).unwrap(), original);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn opt_in_mcp_search_symbol_read_and_grep_round_trip() {
+    use std::io::{BufRead, BufReader};
+
+    let home = std::env::temp_dir().join(format!("skb-tools-{}", Uuid::new_v4()));
+    let root = home.join("project");
+    fs::create_dir_all(&root).unwrap();
+    let source = "// comment\nfn greet() {\n    println!(\"hi\");\n}\n";
+    fs::write(root.join("main.rs"), source).unwrap();
+    let (index, _) = FileIndex::scan(&root).unwrap();
+    index.save(&home.join("index.skb")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mcp"))
+        .env("SKB_HOME", &home)
+        .env("SKB_CONTENT_ROOT", &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut id = 0;
+        let mut call = |name: &str, arguments: Value| {
+            id += 1;
+            let request = json!({
+                "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                "params":{"name":name,"arguments":arguments}
+            });
+            writeln!(input, "{request}").unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["id"], id);
+            assert_eq!(response["result"]["isError"], false, "{response}");
+            response["result"]["structuredContent"].clone()
+        };
+        let search = call("skb_search", json!({"query":"main.rs"}));
+        let reference = &search["results"][0]["reference"];
+        let result = call("skb_symbol", json!({"reference":reference,"kind":"function"}));
+        let symbol = &result["symbols"][0];
+        assert_eq!(symbol["name"], "greet");
+        let read = call(
+            "skb_read",
+            json!({
+                "reference":reference,"start_line":symbol["start_line"],"end_line":symbol["end_line"]
+            }),
+        );
+        assert_eq!(read["text"], source.strip_prefix("// comment\n").unwrap());
+        let grep = call("skb_grep", json!({"references":[reference],"query":"println"}));
+        assert_eq!(grep["matches"][0]["line"], 3);
+    }
+    assert!(child.wait().unwrap().success());
     fs::remove_dir_all(home).unwrap();
 }

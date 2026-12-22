@@ -33,7 +33,10 @@ fn declaration<'a>(node: Node<'a>, lang: &str) -> Option<(&'static str, Node<'a>
         ("rust", "let_declaration") => ("variable", "pattern"),
         ("python", "class_definition") | ("javascript", "class_declaration") => ("class", "name"),
         ("python", "assignment") => ("variable", "left"),
-        ("javascript", "function_declaration" | "method_definition" | "generator_function_declaration") => ("function", "name"),
+        (
+            "javascript",
+            "function_declaration" | "method_definition" | "generator_function_declaration",
+        ) => ("function", "name"),
         ("javascript", "variable_declarator") => {
             let value = node.child_by_field_name("value").map(|v| v.kind());
             if matches!(value, Some("arrow_function" | "function_expression")) {
