@@ -18,7 +18,8 @@ pub(super) fn scope(value: Option<&str>) -> Result<String, &'static str> {
     };
     let normalized = raw.replace('\\', "/");
     let path = normalized.trim_end_matches('/');
-    if path.len() > 1024 || path.split('/').any(str::is_empty) || !safe_components(Path::new(path)) {
+    if path.len() > 1024 || path.split('/').any(str::is_empty) || !safe_components(Path::new(path))
+    {
         return Err("INVALID_SCOPE");
     }
     if path.split('/').any(|part| part.starts_with('.')) {

@@ -425,7 +425,9 @@ mod inventory_tests {
         );
         let result = shared.visit_paths(|reference, _| {
             if reference.file_id == 0 {
-                shared.replace_index_atomic(FileIndex::synthetic(8)).unwrap();
+                shared
+                    .replace_index_atomic(FileIndex::synthetic(8))
+                    .unwrap();
             }
         });
         assert_eq!(result, Err("STALE_REFERENCE"));

@@ -66,7 +66,8 @@ fn git_status_distinguishes_both_columns_and_leaves_index_untouched() {
     index.write().unwrap();
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     let sig = Signature::now("Fixture", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
     drop(tree);
     fs::write(root.join("src/main.rs"), b"staged").unwrap();
     index.add_path(Path::new("src/main.rs")).unwrap();

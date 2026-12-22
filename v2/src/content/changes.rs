@@ -42,11 +42,15 @@ impl Workspace {
         prefix: &str,
         limit: usize,
     ) -> Result<(Vec<Change>, bool), &'static str> {
-        let git = self.dir.symlink_metadata(".git").map_err(|_| "NO_REPOSITORY")?;
+        let git = self
+            .dir
+            .symlink_metadata(".git")
+            .map_err(|_| "NO_REPOSITORY")?;
         if !git.is_dir() || git.file_type().is_symlink() {
             return Err("NO_REPOSITORY");
         }
-        let repo = Repository::open(dunce::simplified(&self.root)).map_err(|_| "GIT_UNAVAILABLE")?;
+        let repo =
+            Repository::open(dunce::simplified(&self.root)).map_err(|_| "GIT_UNAVAILABLE")?;
         let workdir = repo.workdir().ok_or("NO_REPOSITORY")?;
         if workdir.canonicalize().map_err(|_| "GIT_UNAVAILABLE")? != self.root {
             return Err("ROOT_MISMATCH");
@@ -60,7 +64,9 @@ impl Workspace {
             .update_index(false)
             .renames_head_to_index(false)
             .renames_index_to_workdir(false);
-        let status = repo.statuses(Some(&mut options)).map_err(|_| "GIT_STATUS_FAILED")?;
+        let status = repo
+            .statuses(Some(&mut options))
+            .map_err(|_| "GIT_STATUS_FAILED")?;
         let mut changes = Vec::new();
         for entry in status.iter() {
             let Some(path) = entry.path().and_then(|s| visible_path(Path::new(s))) else {

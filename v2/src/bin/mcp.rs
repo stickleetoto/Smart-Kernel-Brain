@@ -139,8 +139,14 @@ fn tool_list(enabled: bool) -> Value {
     if enabled {
         let tools = list["tools"].as_array_mut().unwrap();
         for (name, description) in [
-            ("skb_project", "Summarize indexed directories, extensions and manifests."),
-            ("skb_changes", "List local Git index and worktree changes without diffs."),
+            (
+                "skb_project",
+                "Summarize indexed directories, extensions and manifests.",
+            ),
+            (
+                "skb_changes",
+                "List local Git index and worktree changes without diffs.",
+            ),
         ] {
             tools.push(json!({
                 "name":name,"description":description,
