@@ -1,6 +1,6 @@
 # SKB v2 retrieval benchmark protocol
 
-The v1 benchmark focuses on exact filename lookup and IPC. v2 also needs retrieval-oriented measurements because prefix and fuzzy search currently scan the active compact index.
+The v1 benchmark focuses on exact filename lookup and IPC. v2 also needs retrieval-oriented measurements for ranked prefix and fuzzy queries.
 
 ## Runner
 
@@ -13,7 +13,7 @@ cargo run --release --manifest-path v2/Cargo.toml --bin search_bench -- 100000 2
 Arguments are:
 
 1. synthetic file count;
-2. prefix-search rounds;
+2. warm prefix rounds after one separately timed first query;
 3. fuzzy-search rounds.
 
 For a larger sweep:
@@ -22,7 +22,7 @@ For a larger sweep:
 cargo run --release --manifest-path v2/Cargo.toml --bin search_bench -- 1000000 20 3
 ```
 
-The runner reports synthetic index construction time plus average prefix and fuzzy query latency. It intentionally does not impose a CI pass/fail threshold yet; hardware and runner variance should be measured first.
+The runner reports synthetic index construction time plus first prefix latency, average warm prefix latency and average fuzzy latency. It intentionally does not impose a CI pass/fail threshold yet; hardware and runner variance should be measured first.
 
 ## What to record
 
@@ -38,11 +38,34 @@ For each machine, record:
 - returned hit count;
 - release build mode.
 
-Do not compare these scan-based timings directly with v1 exact-hash lookup timings. They answer different questions.
+Do not compare these retrieval timings directly with v1 exact-hash lookup timings. They answer different questions.
 
-## Decision gate for an auxiliary v2 search index
+## 2.0.0 vs 2.1.0 search microbenchmark
 
-Collect results at 100k and 1M entries before adding another permanent index structure. Add a prefix/trigram/token auxiliary index only if measured retrieval latency is high enough to matter for agent workflows. Any auxiliary index must remain generation-bound so a live index swap cannot mix search data from different generations.
+Release mode on Linux x86-64, AMD EPYC 7763, about 9.7 GiB RAM visible,
+Rust 1.100.1. The same runner measured both algorithms. Each cell is the
+median of three process runs in milliseconds. Each process timed the first
+prefix request, averaged 20 subsequent prefix requests, then averaged three
+fuzzy requests. Both queries returned 32 hits in every run.
+
+| Entries | Search code | First prefix (ms) | Warm prefix (ms) | Fuzzy (ms) |
+|---:|---|---:|---:|---:|
+| 100,000 | 2.0.0 | 4.186 | 4.526 | 169.863 |
+| 100,000 | 2.1.0 | 7.090 | 0.139 | 76.061 |
+| 1,000,000 | 2.0.0 | 50.721 | 53.575 | 1,894.941 |
+| 1,000,000 | 2.1.0 | 82.668 | 0.197 | 873.676 |
+
+These are isolated search measurements. The offline harness omitted the
+watcher and used a 128-bit counter in place of the unavailable UUID dependency
+in both builds. It used the same search code as the two revisions and timed
+neither session creation nor MCP transport. The normal crate uses UUID v4.
+
+Synthetic names are already ordered and share a simple ASCII pattern.
+Unsorted multilingual workspaces can cost substantially more to sort. The first
+prefix query per generation builds a sorted vector of IDs (4 bytes per entry
+plus vector overhead). Later queries binary-search it and rank matching names.
+Broad prefixes can still visit the whole index. Fuzzy search still scans all
+names. Measure real workspaces before projecting these timings to a client.
 
 ## Metadata queries
 
