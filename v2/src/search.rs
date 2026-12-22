@@ -364,10 +364,10 @@ fn search_fuzzy(
     let mut ranked = BinaryHeap::with_capacity(limit.saturating_add(1));
     let mut matching = 0usize;
 
+    let prepared = FuzzyTerm::new(&query_normalized);
     for raw_id in 0..index.entry_count() {
         let file_id = raw_id as u32;
-        let Some((score, match_kind)) = fuzzy_score(&query_normalized, index.entry_name(file_id))
-        else {
+        let Some((score, match_kind)) = fuzzy_score(&prepared, index.entry_name(file_id)) else {
             continue;
         };
         if score < FUZZY_MIN_SCORE {
@@ -528,17 +528,36 @@ fn prefix_score(term: &str, name: &str) -> u16 {
     950u16.saturating_sub(extra.min(50) as u16)
 }
 
-fn fuzzy_score(query_normalized: &str, name: &str) -> Option<(u16, SearchMatchKind)> {
+struct FuzzyTerm<'a> {
+    normalized: &'a str,
+    folded: String,
+    compact: String,
+    tokens: Vec<&'a str>,
+}
+
+impl<'a> FuzzyTerm<'a> {
+    fn new(normalized: &'a str) -> Self {
+        Self {
+            normalized,
+            folded: normalized.to_lowercase(),
+            compact: normalized.replace(' ', ""),
+            tokens: normalized.split_whitespace().collect(),
+        }
+    }
+}
+
+fn fuzzy_score(query: &FuzzyTerm<'_>, name: &str) -> Option<(u16, SearchMatchKind)> {
     let name_folded = name.to_lowercase();
-    let query_folded = query_normalized.to_lowercase();
+    let query_normalized = query.normalized;
+    let query_folded = query.folded.as_str();
 
     if name_folded == query_folded {
         return Some((1000, SearchMatchKind::Exact));
     }
-    if name_folded.starts_with(&query_folded) {
+    if name_folded.starts_with(query_folded) {
         return Some((970, SearchMatchKind::Prefix));
     }
-    if name_folded.contains(&query_folded) {
+    if name_folded.contains(query_folded) {
         return Some((930, SearchMatchKind::Substring));
     }
 
@@ -553,16 +572,14 @@ fn fuzzy_score(query_normalized: &str, name: &str) -> Option<(u16, SearchMatchKi
         return Some((925, SearchMatchKind::Substring));
     }
 
-    let query_tokens: Vec<&str> = query_normalized.split_whitespace().collect();
-    let name_tokens: Vec<&str> = name_normalized.split_whitespace().collect();
-    if query_tokens.is_empty() || name_tokens.is_empty() {
+    if name_normalized.is_empty() || query.tokens.is_empty() {
         return None;
     }
 
     let mut token_total = 0u32;
-    for query_token in &query_tokens {
-        let best = name_tokens
-            .iter()
+    for query_token in &query.tokens {
+        let best = name_normalized
+            .split(' ')
             .map(|name_token| token_similarity(query_token, name_token))
             .max()
             .unwrap_or(0);
@@ -577,12 +594,15 @@ fn fuzzy_score(query_normalized: &str, name: &str) -> Option<(u16, SearchMatchKi
         token_total = token_total.saturating_add(best as u32);
     }
 
-    let token_average = (token_total / query_tokens.len() as u32) as u16;
+    let token_average = (token_total / query.tokens.len() as u32) as u16;
     let token_score = 520u16.saturating_add(token_average.saturating_mul(4));
 
-    let query_compact: String = query_normalized.chars().filter(|ch| *ch != ' ').collect();
-    let name_compact: String = name_normalized.chars().filter(|ch| *ch != ' ').collect();
-    let whole_similarity = similarity_percent(&query_compact, &name_compact) as u16;
+    // The whole-name contribution is capped at 480 + 100 * 4.
+    if token_score >= 880 {
+        return Some((token_score.min(920), SearchMatchKind::Fuzzy));
+    }
+    let name_compact = name_normalized.replace(' ', "");
+    let whole_similarity = similarity_percent(&query.compact, &name_compact) as u16;
     let whole_score = 480u16.saturating_add(whole_similarity.saturating_mul(4));
 
     Some((
@@ -604,10 +624,20 @@ fn token_similarity(query: &str, candidate: &str) -> u8 {
     if query.chars().count() >= 3 && candidate.contains(query) {
         return 86;
     }
+    // Even a perfect match of the shorter string cannot clear the minimum
+    // token threshold when the length gap alone rules it out.
+    let a = query.chars().count();
+    let b = candidate.chars().count();
+    if a.min(b) * 100 < a.max(b) * 55 {
+        return 0;
+    }
     similarity_percent(query, candidate)
 }
 
 fn similarity_percent(left: &str, right: &str) -> u8 {
+    if left.is_ascii() && right.is_ascii() && left.len().max(right.len()) <= 64 {
+        return short_ascii_similarity(left.as_bytes(), right.as_bytes());
+    }
     let left_chars: Vec<char> = left.chars().collect();
     let right_chars: Vec<char> = right.chars().collect();
     let longest = left_chars.len().max(right_chars.len());
@@ -617,6 +647,29 @@ fn similarity_percent(left: &str, right: &str) -> u8 {
 
     let distance = levenshtein_chars(&left_chars, &right_chars);
     (((longest.saturating_sub(distance)) * 100) / longest) as u8
+}
+
+// One stack row for short ASCII tokens. Unicode uses scalar values below.
+fn short_ascii_similarity(left: &[u8], right: &[u8]) -> u8 {
+    let longest = left.len().max(right.len());
+    if longest == 0 {
+        return 100;
+    }
+    let mut row = [0u8; 65];
+    for (j, cell) in row.iter_mut().take(right.len() + 1).enumerate() {
+        *cell = j as u8;
+    }
+    for (i, &a) in left.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = (i + 1) as u8;
+        for (j, &b) in right.iter().enumerate() {
+            let previous = row[j + 1];
+            let substitution = diagonal + u8::from(a != b);
+            row[j + 1] = substitution.min(previous.min(row[j]) + 1);
+            diagonal = previous;
+        }
+    }
+    ((longest - usize::from(row[right.len()])) * 100 / longest) as u8
 }
 
 fn levenshtein_chars(left: &[char], right: &[char]) -> usize {
@@ -738,6 +791,23 @@ mod tests {
             UsageState::default(),
             root.join(".skb-v2-search-state.json"),
         )
+    }
+
+    #[test]
+    fn similarity_fast_path_matches_scalar_distance_at_boundaries() {
+        let samples = ["", "a", "b", "kitten", "sitting", "한글", "a한", "😀"];
+        let boundary = ["a".repeat(63), "b".repeat(64), "a".repeat(65)];
+        let mut words = samples.to_vec();
+        words.extend(boundary.iter().map(String::as_str));
+        for &left in &words {
+            for &right in &words {
+                let a: Vec<_> = left.chars().collect();
+                let b: Vec<_> = right.chars().collect();
+                let longest = a.len().max(b.len()).max(1);
+                let expected = (longest - levenshtein_chars(&a, &b)) * 100 / longest;
+                assert_eq!(similarity_percent(left, right), expected as u8);
+            }
+        }
     }
 
     #[test]
