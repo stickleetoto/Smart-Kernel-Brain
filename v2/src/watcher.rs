@@ -1,6 +1,7 @@
 use crate::{LiveIndexError, ReloadError, SharedGenerationEngine};
-use notify::event::ModifyKind;
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ pub struct WatcherStatus {
     pub events_seen: u64,
     pub batches_seen: u64,
     pub data_events_skipped: u64,
+    pub unchanged_batches: u64,
     pub incremental_batches: u64,
     pub rebuilds_succeeded: u64,
     pub rebuilds_failed: u64,
@@ -93,6 +95,7 @@ impl LiveWatcher {
             events_seen: 0,
             batches_seen: 0,
             data_events_skipped: 0,
+            unchanged_batches: 0,
             incremental_batches: 0,
             rebuilds_succeeded: 0,
             rebuilds_failed: 0,
@@ -204,7 +207,7 @@ fn run_worker(
             }
         };
 
-        let mut paths = Some(Vec::new());
+        let mut paths = Batch::default();
         if !handle_event_result(first, &status, &mut paths) {
             continue;
         }
@@ -239,16 +242,16 @@ fn run_worker(
             current.batches_seen = current.batches_seen.saturating_add(1);
         });
 
-        let incremental = paths
-            .as_deref()
-            .map_or(Ok(None), |p| engine.refresh_files(p));
-        let result = incremental.and_then(|generation| match generation {
+        let before = engine.generation().ok();
+        let result = paths.apply(&engine).and_then(|generation| match generation {
             Some(value) => Ok((value, true)),
             None => engine.rebuild_from_disk().map(|r| (r.generation, false)),
         });
         match result {
             Ok((generation, partial)) => update_status(&status, |current| {
-                if partial {
+                if partial && before == Some(generation) {
+                    current.unchanged_batches += 1;
+                } else if partial {
                     current.incremental_batches += 1;
                 } else {
                     current.rebuilds_succeeded += 1;
@@ -283,10 +286,80 @@ fn build_watcher(
     })?)
 }
 
+#[derive(Default)]
+struct Batch {
+    paths: BTreeMap<PathBuf, Change>,
+    full: bool,
+}
+
+#[derive(Default)]
+struct Change {
+    created: bool,
+    structural: bool,
+}
+
+impl Batch {
+    fn add(&mut self, event: Event) {
+        if self.full || event.need_rescan() || event.paths.is_empty() {
+            self.full = true;
+            return;
+        }
+        let created = matches!(event.kind, EventKind::Create(_));
+        let structural = match event.kind {
+            EventKind::Create(CreateKind::File | CreateKind::Any)
+            | EventKind::Remove(RemoveKind::File | RemoveKind::Any)
+            | EventKind::Modify(ModifyKind::Name(_)) => true,
+            // ReadDirectoryChangesW reports ordinary edits as Modify(Any).
+            // Check final membership instead of discarding an ambiguous event.
+            EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(_)) => false,
+            _ => {
+                self.full = true;
+                return;
+            }
+        };
+        for path in event.paths {
+            let change = self.paths.entry(path).or_default();
+            change.created |= created;
+            change.structural |= structural;
+            if self.paths.len() > 256 {
+                self.full = true;
+                break;
+            }
+        }
+    }
+
+    fn apply(self, engine: &SharedGenerationEngine) -> Result<Option<u64>, LiveIndexError> {
+        if self.full {
+            return Ok(None);
+        }
+        let mut paths = Vec::new();
+        for (path, change) in self.paths {
+            let meta = std::fs::symlink_metadata(&path);
+            // A temporary file created and consumed by one atomic save may
+            // already have vanished. Never suppress a known indexed removal.
+            let transient = change.created
+                && matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+            let directory_notice = !change.structural && meta.is_ok_and(|m| m.is_dir());
+            if transient || directory_notice {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if engine.find_first_ref(name)?.is_none() {
+                        continue;
+                    }
+                }
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return engine.generation().map(Some);
+        }
+        engine.refresh_files(&paths)
+    }
+}
+
 fn handle_event_result(
     result: notify::Result<Event>,
     status: &Arc<Mutex<WatcherStatus>>,
-    paths: &mut Option<Vec<PathBuf>>,
+    paths: &mut Batch,
 ) -> bool {
     match result {
         Ok(event) => {
@@ -298,30 +371,13 @@ fn handle_event_result(
                 current.events_seen = current.events_seen.saturating_add(1);
             });
             if rebuild {
-                use notify::event::{CreateKind, RemoveKind};
-                if let Some(batch) = paths {
-                    let structural = matches!(
-                        event.kind,
-                        EventKind::Create(CreateKind::File | CreateKind::Any)
-                            | EventKind::Remove(RemoveKind::File | RemoveKind::Any)
-                            | EventKind::Modify(ModifyKind::Name(_))
-                    );
-                    if !structural
-                        || event.need_rescan()
-                        || event.paths.is_empty()
-                        || batch.len() + event.paths.len() > 256
-                    {
-                        *paths = None;
-                    } else {
-                        batch.extend(event.paths);
-                    }
-                }
+                paths.add(event);
             }
             rebuild
         }
         Err(error) => {
             record_error(status, error.to_string());
-            *paths = None;
+            paths.full = true;
             true
         }
     }
@@ -332,8 +388,8 @@ fn batch_deadline(start: Instant, now: Instant, debounce: Duration) -> Instant {
 }
 
 fn event_requires_rebuild(event: &Event) -> bool {
-    // Metadata is queried on demand. Only skip unambiguous data changes;
-    // generic modifications can represent structural changes on some backends.
+    // Pure data writes do not affect the filename index. Other modifications
+    // enter the batch for reconciliation, even if they are likely writes.
     event.need_rescan()
         || !matches!(
             event.kind,

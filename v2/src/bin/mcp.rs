@@ -304,6 +304,7 @@ fn tool_call(
                     "batches_seen": status.batches_seen,
                     "data_events_skipped": status.data_events_skipped,
                     "incremental_batches": status.incremental_batches,
+                    "unchanged_batches": status.unchanged_batches,
                     "rebuilds_succeeded": status.rebuilds_succeeded,
                     "rebuilds_failed": status.rebuilds_failed,
                     "last_generation": status.last_generation,
