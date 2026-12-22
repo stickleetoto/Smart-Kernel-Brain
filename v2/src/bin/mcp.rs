@@ -138,6 +138,20 @@ fn tool_list(enabled: bool) -> Value {
     ]});
     if enabled {
         let tools = list["tools"].as_array_mut().unwrap();
+        for (name, description) in [
+            ("skb_project", "Summarize indexed directories, extensions and manifests."),
+            ("skb_changes", "List local Git index and worktree changes without diffs."),
+        ] {
+            tools.push(json!({
+                "name":name,"description":description,
+                "inputSchema":{"type":"object","additionalProperties":false,
+                    "properties":{
+                        "scope":{"type":"string","minLength":1,"maxLength":1024},
+                        "limit":{"type":"integer","minimum":1,"maximum":100}
+                    }
+                }
+            }));
+        }
         let reference = json!({
             "type":"object", "required":["session","generation","file_id"],
             "properties":{
@@ -224,10 +238,14 @@ fn tool_call(
                 "results": response.hits
             }))
         }
-        "skb_read" | "skb_grep" | "skb_symbol" => {
+        "skb_read" | "skb_grep" | "skb_symbol" | "skb_project" | "skb_changes" => {
             let workspace = workspace.ok_or((-32602, "CONTENT_DISABLED".to_string()))?;
             let invalid = |_: serde_json::Error| (-32602, "invalid tool arguments".to_owned());
             let result = match name {
+                "skb_project" => {
+                    workspace.project(engine, serde_json::from_value(args).map_err(invalid)?)
+                }
+                "skb_changes" => workspace.changes(serde_json::from_value(args).map_err(invalid)?),
                 "skb_read" => {
                     workspace.read(engine, serde_json::from_value(args).map_err(invalid)?)
                 }
@@ -422,7 +440,7 @@ mod tests {
     #[test]
     fn content_is_not_advertised_by_default() {
         assert_eq!(tool_list(false)["tools"].as_array().unwrap().len(), 2);
-        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(tool_list(true)["tools"].as_array().unwrap().len(), 7);
     }
 
     #[test]
