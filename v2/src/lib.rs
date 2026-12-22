@@ -17,6 +17,7 @@ use skb::{FileIndex, ResolvedFile, SearchEngine};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use uuid::Uuid;
 
 pub const INITIAL_GENERATION: u64 = 1;
 
@@ -26,6 +27,7 @@ pub const INITIAL_GENERATION: u64 = 1;
 /// the same numeric id may point at a different file after an index rebuild.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileRef {
+    pub session: Uuid,
     pub generation: u64,
     pub file_id: u32,
 }
@@ -40,6 +42,7 @@ pub struct LeanFileRefV2 {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
+    ForeignSession,
     StaleReference {
         active_generation: u64,
         reference_generation: u64,
@@ -52,6 +55,7 @@ pub enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ForeignSession => write!(f, "STALE_REFERENCE: different engine session"),
             Self::StaleReference {
                 active_generation,
                 reference_generation,
@@ -111,6 +115,7 @@ impl Error for ReloadError {}
 /// and converts v1 numeric ids into generation-aware references. Replacing the
 /// index constructs the candidate engine first and only then swaps it into place.
 pub struct GenerationEngine {
+    session: Uuid,
     generation: u64,
     engine: SearchEngine,
     state_path: PathBuf,
@@ -119,9 +124,22 @@ pub struct GenerationEngine {
 impl GenerationEngine {
     pub fn new(index: FileIndex, state: UsageState, state_path: PathBuf) -> Self {
         Self {
+            session: Uuid::new_v4(),
             generation: INITIAL_GENERATION,
             engine: SearchEngine::new(index, state, state_path.clone()),
             state_path,
+        }
+    }
+
+    pub fn session(&self) -> Uuid {
+        self.session
+    }
+
+    fn file_ref(&self, file_id: u32) -> FileRef {
+        FileRef {
+            session: self.session,
+            generation: self.generation,
+            file_id,
         }
     }
 
@@ -137,15 +155,15 @@ impl GenerationEngine {
         self.engine
             .find_first_ref(filename)
             .map(|hit| LeanFileRefV2 {
-                reference: FileRef {
-                    generation: self.generation,
-                    file_id: hit.file_id,
-                },
+                reference: self.file_ref(hit.file_id),
                 hot_cache_hit: hit.hot_cache_hit,
             })
     }
 
     pub fn resolve(&self, reference: FileRef) -> Result<ResolvedFile, ResolveError> {
+        if reference.session != self.session {
+            return Err(ResolveError::ForeignSession);
+        }
         if reference.generation != self.generation {
             return Err(ResolveError::StaleReference {
                 active_generation: self.generation,
@@ -207,6 +225,29 @@ mod tests {
         let index = FileIndex::synthetic(count);
         let state_path = std::env::temp_dir().join(format!("skb-v2-generation-{suffix}.json"));
         GenerationEngine::new(index, UsageState::default(), state_path)
+    }
+
+    #[test]
+    fn references_do_not_survive_engine_restart() {
+        let first = engine_with(32, "restart");
+        let next = engine_with(32, "restart");
+        let old = first.find_first_ref("file_00000007.dat").unwrap().reference;
+        let encoded = serde_json::to_string(&old).unwrap();
+        let decoded: FileRef = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(old, decoded);
+        assert_eq!(old.generation, next.generation());
+        assert_eq!(next.resolve(old).unwrap_err(), ResolveError::ForeignSession);
+        assert!(serde_json::from_str::<FileRef>(r#"{"generation":1,"file_id":7}"#).is_err());
+
+        for query in [
+            SearchQuery::exact("file_00000007.dat"),
+            SearchQuery::prefix("file_"),
+            SearchQuery::fuzzy("file 00000007"),
+        ] {
+            let hit = first.search(&query).hits[0].reference;
+            assert!(first.resolve(hit).is_ok());
+            assert_eq!(next.resolve(hit).unwrap_err(), ResolveError::ForeignSession);
+        }
     }
 
     #[test]

@@ -171,7 +171,7 @@ impl PartialOrd for RankedCandidate {
 
 impl GenerationEngine {
     pub fn search(&self, query: &SearchQuery) -> SearchResponse {
-        search_index(self.active_index(), self.generation(), query)
+        search_index(self, query)
     }
 }
 
@@ -179,11 +179,11 @@ fn default_limit() -> usize {
     DEFAULT_LIMIT
 }
 
-fn search_index(index: &FileIndex, generation: u64, query: &SearchQuery) -> SearchResponse {
+fn search_index(engine: &GenerationEngine, query: &SearchQuery) -> SearchResponse {
     let limit = query.effective_limit();
     if query.term.trim().is_empty() {
         return SearchResponse {
-            generation,
+            generation: engine.generation(),
             hits: Vec::new(),
             truncated: false,
         };
@@ -196,8 +196,7 @@ fn search_index(index: &FileIndex, generation: u64, query: &SearchQuery) -> Sear
 
     match query.mode {
         SearchMode::Exact => search_exact(
-            index,
-            generation,
+            engine,
             query,
             limit,
             &extension_filters,
@@ -205,8 +204,7 @@ fn search_index(index: &FileIndex, generation: u64, query: &SearchQuery) -> Sear
             scope_filter.as_deref(),
         ),
         SearchMode::Prefix => search_prefix(
-            index,
-            generation,
+            engine,
             &term_folded,
             limit,
             &extension_filters,
@@ -216,8 +214,7 @@ fn search_index(index: &FileIndex, generation: u64, query: &SearchQuery) -> Sear
             query.include_metadata,
         ),
         SearchMode::Fuzzy => search_fuzzy(
-            index,
-            generation,
+            engine,
             &query.term,
             limit,
             &extension_filters,
@@ -230,14 +227,14 @@ fn search_index(index: &FileIndex, generation: u64, query: &SearchQuery) -> Sear
 }
 
 fn search_exact(
-    index: &FileIndex,
-    generation: u64,
+    engine: &GenerationEngine,
     query: &SearchQuery,
     limit: usize,
     extension_filters: &[String],
     path_filter: Option<&str>,
     scope_filter: Option<&str>,
 ) -> SearchResponse {
+    let index = engine.active_index();
     let mut hits = Vec::with_capacity(limit.min(64));
     let mut truncated = false;
 
@@ -257,8 +254,7 @@ fn search_exact(
             break;
         }
         hits.push(materialize_hit(
-            index,
-            generation,
+            engine,
             file_id,
             1000,
             SearchMatchKind::Exact,
@@ -267,7 +263,7 @@ fn search_exact(
     }
 
     SearchResponse {
-        generation,
+        generation: engine.generation(),
         hits,
         truncated,
     }
@@ -275,8 +271,7 @@ fn search_exact(
 
 #[allow(clippy::too_many_arguments)]
 fn search_prefix(
-    index: &FileIndex,
-    generation: u64,
+    engine: &GenerationEngine,
     term_folded: &str,
     limit: usize,
     extension_filters: &[String],
@@ -285,6 +280,7 @@ fn search_prefix(
     metadata_filter: &MetadataFilter,
     include_metadata: bool,
 ) -> SearchResponse {
+    let index = engine.active_index();
     let mut ranked = BinaryHeap::with_capacity(limit.saturating_add(1));
     let mut matching = 0usize;
 
@@ -319,8 +315,7 @@ fn search_prefix(
     }
 
     finalize_ranked(
-        index,
-        generation,
+        engine,
         ranked,
         matching > limit,
         include_metadata,
@@ -329,8 +324,7 @@ fn search_prefix(
 
 #[allow(clippy::too_many_arguments)]
 fn search_fuzzy(
-    index: &FileIndex,
-    generation: u64,
+    engine: &GenerationEngine,
     term: &str,
     limit: usize,
     extension_filters: &[String],
@@ -339,10 +333,11 @@ fn search_fuzzy(
     metadata_filter: &MetadataFilter,
     include_metadata: bool,
 ) -> SearchResponse {
+    let index = engine.active_index();
     let query_normalized = normalize_fuzzy_text(term);
     if query_normalized.is_empty() {
         return SearchResponse {
-            generation,
+            generation: engine.generation(),
             hits: Vec::new(),
             truncated: false,
         };
@@ -384,8 +379,7 @@ fn search_fuzzy(
     }
 
     finalize_ranked(
-        index,
-        generation,
+        engine,
         ranked,
         matching > limit,
         include_metadata,
@@ -404,8 +398,7 @@ fn push_ranked(
 }
 
 fn finalize_ranked(
-    index: &FileIndex,
-    generation: u64,
+    engine: &GenerationEngine,
     heap: BinaryHeap<Reverse<RankedCandidate>>,
     truncated: bool,
     include_metadata: bool,
@@ -416,8 +409,7 @@ fn finalize_ranked(
         .into_iter()
         .map(|candidate| {
             materialize_hit(
-                index,
-                generation,
+                engine,
                 candidate.file_id,
                 candidate.score,
                 candidate.match_kind,
@@ -427,7 +419,7 @@ fn finalize_ranked(
         .collect();
 
     SearchResponse {
-        generation,
+        generation: engine.generation(),
         hits,
         truncated,
     }
@@ -479,13 +471,13 @@ fn candidate_matches(
 }
 
 fn materialize_hit(
-    index: &FileIndex,
-    generation: u64,
+    engine: &GenerationEngine,
     file_id: u32,
     score: u16,
     match_kind: SearchMatchKind,
     include_metadata: bool,
 ) -> SearchHitV2 {
+    let index = engine.active_index();
     let path = index.entry_path(file_id);
     let metadata = if include_metadata {
         read_file_metadata(&path)
@@ -494,10 +486,7 @@ fn materialize_hit(
     };
 
     SearchHitV2 {
-        reference: FileRef {
-            generation,
-            file_id,
-        },
+        reference: engine.file_ref(file_id),
         name: index.entry_name(file_id).to_owned(),
         path,
         score,
