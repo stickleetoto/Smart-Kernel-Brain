@@ -371,7 +371,40 @@ fn search_fuzzy(
     let mut matching = 0usize;
 
     let prepared = FuzzyTerm::new(&query_normalized);
-    for file_id in 0..engine.added_ids().end {
+    let base = engine.active_index();
+    let shortlist = if query_normalized.len() >= 3 && prepared.folded == query_normalized {
+        engine
+            .trigrams
+            .get_or_init(|| crate::trigram::Trigrams::build(base))
+            .as_ref()
+            .and_then(|index| index.rarest(&query_normalized))
+            .filter(|ids| !ids.is_empty() && ids.len() < base.entry_count() / 2)
+    } else {
+        None
+    };
+
+    // Substrings score at least 925. All token/edit-only matches score at
+    // most 920. Every substring contains the rarest normalized trigram.
+    // Include live additions independently of the frozen base postings.
+    let mut strong = 0usize;
+    let mut remaining = shortlist.unwrap_or_default().iter().copied().peekable();
+    let tail = (0..base.entry_count() as u32).filter(|&id| {
+        if remaining.peek() == Some(&id) {
+            remaining.next();
+            false
+        } else {
+            true
+        }
+    });
+    let first = shortlist.unwrap_or_default().iter().copied();
+    let priority = first.chain(engine.added_ids());
+    let boundary = shortlist.unwrap_or_default().len() + engine.added_ids().len();
+    for (position, file_id) in priority.chain(tail).enumerate() {
+        // An extra verified hit also proves truncation. Otherwise we must
+        // check the remaining IDs, including names with no shared trigram.
+        if position == boundary && strong > limit {
+            break;
+        }
         if !engine.visible(file_id) {
             continue;
         }
@@ -392,6 +425,7 @@ fn search_fuzzy(
             continue;
         }
 
+        strong += usize::from(score > 920);
         matching = matching.saturating_add(1);
         push_ranked(
             &mut ranked,
@@ -704,7 +738,7 @@ fn levenshtein_chars(left: &[char], right: &[char]) -> usize {
     previous[right.len()]
 }
 
-fn normalize_fuzzy_text(value: &str) -> String {
+pub(crate) fn normalize_fuzzy_text(value: &str) -> String {
     let mut normalized = String::with_capacity(value.len());
     let mut previous_separator = true;
 

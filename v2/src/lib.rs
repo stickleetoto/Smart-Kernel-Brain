@@ -2,6 +2,7 @@ mod delta;
 pub mod live;
 pub mod planner;
 pub mod search;
+mod trigram;
 pub mod watcher;
 
 pub use live::{LiveIndexError, ReloadReport, SharedGenerationEngine};
@@ -121,6 +122,7 @@ pub struct GenerationEngine {
     generation: u64,
     engine: SearchEngine,
     delta: delta::Delta,
+    trigrams: OnceLock<Option<trigram::Trigrams>>,
     prefix_order: OnceLock<Vec<u32>>,
     state_path: PathBuf,
 }
@@ -131,6 +133,7 @@ impl GenerationEngine {
             session: Uuid::new_v4(),
             generation: INITIAL_GENERATION,
             delta: delta::Delta::default(),
+            trigrams: OnceLock::new(),
             prefix_order: OnceLock::new(),
             engine: SearchEngine::new(index, state, state_path.clone()),
             state_path,
@@ -226,6 +229,7 @@ impl GenerationEngine {
 
         self.engine = replacement;
         self.delta = delta::Delta::default();
+        self.trigrams = OnceLock::new();
         self.prefix_order = OnceLock::new();
         self.generation = next_generation;
         Ok(self.generation)
