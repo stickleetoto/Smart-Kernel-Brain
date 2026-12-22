@@ -68,3 +68,28 @@ fall back to scanning. A selective posting list is searched first, including
 any added IDs. The scorer still checks every candidate. Early exit requires
 more than the requested limit of matches above the maximum typo-only score,
 so ranking, tie order and truncation stay consistent.
+
+## 2.4.0 — opt-in source tools
+
+By default MCP exposes only filename search and status. On a **trusted**
+source tree, set `SKB_CONTENT_ROOT` to the absolute directory scanned by v1
+before starting the MCP process. A mismatched or filesystem root fails startup.
+Remove the variable and restart to disable content access.
+
+```powershell
+$env:SKB_CONTENT_ROOT = "D:\Projects\Example"
+skb scan $env:SKB_CONTENT_ROOT
+cargo run --release --manifest-path v2/Cargo.toml --bin mcp
+```
+
+- Copy a complete `reference` from `skb_search` into `skb_read`. Set
+  `start_line` and `end_line` (inclusive, 1-based, up to 400 lines).
+  Optional `max_bytes` limits text to at most 32 KiB.
+- Pass 1–8 `references` and a case-sensitive literal `query` of 1–256 bytes
+  to `skb_grep`. Optional `context` is 0–3 lines, `limit` is 1–100 matches.
+  The 32 KiB text budget applies across snippets. Inspect `truncated`.
+- Files must be regular, allowed UTF-8 sources up to 512 KiB. Hidden paths,
+  common credential names, links and unsupported extensions are rejected.
+  A filename policy cannot detect secrets inside allowed sources. Keep
+  private data outside the tree. The reference identifies a path in an index
+  generation, not an immutable snapshot of the contents.
