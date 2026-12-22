@@ -148,7 +148,11 @@ impl GenerationEngine {
         query.metadata = request.metadata.clone();
         query.include_metadata = request.include_metadata;
         query.limit = request.limit;
-        self.search(&query)
+        let mut result = self.search(&query);
+        if mode == SearchMode::Prefix && !result.hits.is_empty() && !result.truncated {
+            self.fill_substrings(&query, &mut result);
+        }
+        result
     }
 }
 
@@ -279,6 +283,39 @@ mod tests {
         );
         assert_eq!(response.plan.selected_mode, Some(SearchMode::Prefix));
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sparse_prefix_does_not_hide_infix_matches() {
+        let root = temp_root("infix");
+        fs::create_dir(root.join("src")).unwrap();
+        for name in [
+            "config.toml",
+            "my_config.rs",
+            "testConfig.rs",
+            "preconfig.txt",
+            "a.config.toml",
+        ] {
+            fs::write(root.join("src").join(name), b"").unwrap();
+        }
+        fs::write(root.join("other_config.rs"), b"").unwrap();
+        let engine = engine_from_root(&root);
+        let mut request = AutoSearchRequest::new("config");
+        request.scope = Some("src".into());
+        let response = engine.search_auto(&request);
+        assert_eq!(response.hits.len(), 5);
+        assert_eq!(response.hits[0].name, "config.toml");
+        assert!(!response.truncated);
+        request.limit = 1;
+        assert!(engine.search_auto(&request).truncated);
+        request.extensions = vec!["toml".into()];
+        request.limit = 3;
+        let response = engine.search_auto(&request);
+        assert_eq!(response.hits.len(), 2);
+        assert_eq!(response.hits[1].name, "a.config.toml");
+        assert!(!response.truncated);
+        assert_eq!(engine.search(&SearchQuery::prefix("config")).hits.len(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 
