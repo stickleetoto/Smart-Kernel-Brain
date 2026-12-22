@@ -13,3 +13,8 @@ serde_json = "=1.0.157"
 notify = "8"
 uuid = { version = "1", features = ["v4", "serde"] }
 cap-std = "3"
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-javascript = "0.25"

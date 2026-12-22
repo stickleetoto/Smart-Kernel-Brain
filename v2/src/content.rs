@@ -1,4 +1,7 @@
 //! Explicitly enabled, read-only source access. No client-supplied paths.
+mod symbols;
+pub use symbols::SymbolRequest;
+
 use crate::{FileRef, SharedGenerationEngine};
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
