@@ -742,7 +742,16 @@ fn normalize_path_text(value: &str) -> String {
 }
 
 fn normalize_scope_text(value: &str) -> String {
-    normalize_path_text(value).trim_matches('/').to_owned()
+    let normalized = normalize_path_text(value);
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty()
+        || normalized.starts_with('/')
+        || trimmed.contains(':')
+        || trimmed.split('/').any(|p| matches!(p, "" | ".." | "."))
+    {
+        return String::from("\0");
+    }
+    trimmed.to_owned()
 }
 
 fn relative_normalized_path(root: &str, path: &str) -> String {
@@ -761,8 +770,9 @@ fn path_is_in_scope(relative_path: &str, scope: &str) -> bool {
         return true;
     }
     relative_path == scope
-        || relative_path.starts_with(&format!("{scope}/"))
-        || relative_path.contains(&format!("/{scope}/"))
+        || relative_path
+            .strip_prefix(scope)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 #[cfg(test)]
@@ -916,6 +926,30 @@ mod tests {
         assert_eq!(response.hits[0].name, "restore.rs");
         assert!(normalize_path_text(&response.hits[0].path).contains("src/core"));
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scope_is_anchored_for_all_modes() {
+        let root = temp_root("anchored");
+        for parent in ["a/src", "a/src2", "backup/a/src"] {
+            let dir = root.join(parent);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.rs"), b"").unwrap();
+        }
+        let engine = engine_from_root(&root);
+        for mut query in [
+            SearchQuery::exact("config.rs"),
+            SearchQuery::prefix("conf"),
+            SearchQuery::fuzzy("conf"),
+        ] {
+            query.scope = Some(r"a\src/".into());
+            assert_eq!(engine.search(&query).hits.len(), 1);
+            for invalid in ["", "/", "/a/src", "../a/src", "C:/", "a//src"] {
+                query.scope = Some(invalid.into());
+                assert!(engine.search(&query).hits.is_empty());
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
