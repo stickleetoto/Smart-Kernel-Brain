@@ -35,6 +35,15 @@ fn main() {
         prefix_query.term
     );
 
+    let selective = SearchQuery::fuzzy(prefix_term(entries));
+    let (cold, _) = run_rounds(&engine, &selective, 1);
+    let (warm, hits) = run_rounds(&engine, &selective, fuzzy_rounds);
+    println!(
+        "selective_first_us={:.3} selective_avg_us={:.3} selective_hits={hits}",
+        micros(cold),
+        micros(warm) / fuzzy_rounds as f64
+    );
+
     let fuzzy_query = SearchQuery::fuzzy(fuzzy_term(entries));
     let (fuzzy_elapsed, fuzzy_hits) = run_rounds(&engine, &fuzzy_query, fuzzy_rounds);
     println!(

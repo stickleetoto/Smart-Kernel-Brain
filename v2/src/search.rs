@@ -862,6 +862,44 @@ mod tests {
     }
 
     #[test]
+    fn trigram_ranking_matches_exhaustive_search_after_file_changes() {
+        let root = temp_root("postings").canonicalize().unwrap();
+        for n in 0..80 {
+            fs::write(root.join(format!("plain{n}.txt")), b"").unwrap();
+        }
+        for name in ["MY_Config.rs", "config.rs", "Config中文.rs", "config-2.py"] {
+            fs::write(root.join(name), b"").unwrap();
+        }
+        let mut indexed = engine_from_root(&root);
+        let mut exhaustive = engine_from_root(&root);
+        exhaustive.session = indexed.session;
+        assert!(exhaustive.trigrams.set(None).is_ok());
+        for stage in 0..2 {
+            for term in ["config", "config rs", "confg", "中文", "x", "___", "zzzz"] {
+                for limit in [1, 2, 4, 50] {
+                    let mut query = SearchQuery::fuzzy(term);
+                    query.limit = limit;
+                    if limit == 2 {
+                        query.extensions = vec!["rs".into()];
+                    }
+                    assert_eq!(indexed.search(&query), exhaustive.search(&query));
+                }
+            }
+            if stage == 0 {
+                let paths = [root.join("config.rs"), root.join("added_config.rs")];
+                fs::rename(&paths[0], &paths[1]).unwrap();
+                indexed.apply_paths(&paths).unwrap().unwrap();
+                exhaustive.apply_paths(&paths).unwrap().unwrap();
+            }
+        }
+        assert!(indexed.trigrams.get().unwrap().is_some());
+        let (next, _) = FileIndex::scan(&root).unwrap();
+        indexed.replace_index(next).unwrap();
+        assert!(indexed.trigrams.get().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn exact_search_uses_generation_safe_refs() {
         let root = temp_root("exact");
         fs::write(root.join("README.md"), b"readme").unwrap();
